@@ -51,6 +51,7 @@ import {
 } from './common.mjs';
 import { cellKeyOf, clock, phaseName, polynomialFor, positionOf, priorOf, seatKeyOf, shareKeyOf, shareOf, short } from './threshold.mjs';
 import { duties } from './duties.mjs';
+import { keeperClock } from './turns.mjs';
 import { openRuntime, readContract } from './runtime.mjs';
 import { checkAgainstChain, readRelease } from './bundle.mjs';
 
@@ -494,13 +495,22 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
 
   const l = await read();
   if (!l.operators.member(id)) throw new Error('register first');
-  say(`running: its own duties${keeper ? ', and the keeper\'s (each after a random wait of up to 90 s)' : ''}; it looks at the chain every ${every / 1000} s. Stop it with Ctrl-C`);
+  say(`running: its own duties${keeper ? ', and the keeper\'s (in turn with the other operators, each after a random wait of up to 90 s)' : ''}; dealing in turn by position; it looks at the chain every ${every / 1000} s. Stop it with Ctrl-C`);
   await coinsFirst();
   let quiet = 0;
+  // Keeper duties go by turns (turns.mjs): this remembers when each was first seen, and what it has said it waits for.
+  const turns = keeperClock();
+  const told = new Set();
+  const tell = (key, text) => { if (!told.has(key)) { told.add(key); say(text); } };
   for (;;) {
-    const ready = (x) => !(notBefore.get(x.key) > Date.now());
     const lNow = await read();
-    let d = duties(lNow, options()).find(ready);
+    const all = duties(lNow, options());
+    turns.offered(all.filter((x) => x.keeper).map((x) => x.turnKey));
+    const myTurn = (x) => !x.keeper || Date.now() >= turns.when(x.turnKey, x.rank);
+    const ready = (x) => !(notBefore.get(x.key) > Date.now()) && myTurn(x);
+    if (all.waiting) tell(all.waiting.key, `${all.waiting.what}, or from ${clock(all.waiting.latest)} at the latest`);
+    for (const x of all) if (x.keeper && !myTurn(x) && !(notBefore.get(x.key) > Date.now())) tell(`${x.turnKey}:${x.rank}`, `${x.what}: another keeper's turn first (${x.rank} before this one); it steps in from ${new Date(turns.when(x.turnKey, x.rank)).toISOString().slice(11, 16)} UTC if it's still needed`);
+    let d = all.find(ready);
     if (!d) {
       // Something to say now and then, so the log shows it is alive.
       if (Date.now() - quiet > 30 * 60_000) { say('nothing to do: watching the chain'); quiet = Date.now(); }
@@ -514,7 +524,7 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
       const wait = randomInt(0, 90_001);
       await sleep(wait);
       l = await read();
-      const again = duties(l, options()).find((x) => x.key === d.key && ready(x));
+      const again = duties(l, options()).find((x) => x.key === d.key && !(notBefore.get(x.key) > Date.now()));
       if (!again) continue; // another keeper sent it meanwhile, or it isn't needed any more
       d = again;
     }

@@ -143,6 +143,8 @@ After `leave`, keep the operator running until its last committee has finished: 
 - **`stalled: ... Stopping, to be started again`** in the log: the wallet lost the network. Docker starts it again; nothing to do.
 - **`the wallet is behind the chain: waiting a minute`**: the wallet was a block or two behind when it paid a fee. It tries again by itself, and starts again if it's still behind.
 - **`DUST coins have been booked for over 4 hours ... stopping, to be started again`**: coins held by a transaction that can no longer land. Opening the wallet again frees them; Docker starts it again, nothing to do.
+- **`waiting its turn to deal in epoch ...`**: dealers go one after another by position, so their calls don't refuse each other (each refused call still pays its fee). It deals as soon as the positions before it have finished, or at the time shown at the latest. Nothing to do.
+- **`... another keeper's turn first`**: shared jobs (seating, finishing a ceremony, finalising and settling requests, opening an epoch) go to one operator first, chosen from the job and the operators' ids. The others step in a few minutes later only if it hasn't been done. Nothing to do.
 - **`waiting for DUST`**: the wallet needs more DUST for the next fee. It builds up from the wallet's NIGHT; more NIGHT makes it faster.
 - **`402` or `Project Over Limit`**: your Blockfrost project has used its daily allowance (it resets at midnight UTC). Each operator should have its own project.
 - **`the compiled contract here isn't the one on chain`**: run `keys` again.
