@@ -3,6 +3,7 @@
 // without a chain. Nothing here talks to the chain or holds a secret.
 import { T, hex } from './common.mjs';
 import { cellKeyOf, positionOf, seatKeyOf, shareKeyOf } from './threshold.mjs';
+import { dealTurn, keeperRank } from './turns.mjs';
 
 /**
  * The committee the contract would open with i independents and h active house operators (see
@@ -22,7 +23,10 @@ export const MARGIN = 120n;
 
 /**
  * Everything this operator could send now, most urgent first. Each is { key, what, circuit, keeper, ... }:
- * `key` names it (for backing off one that failed), `keeper` is true for the duties anyone may do.
+ * `key` names it (for backing off one that failed), `keeper` is true for the duties anyone may do; those also carry
+ * `turnKey` and `rank`, this operator's place in the order the operators take that duty in (turns.mjs).
+ *
+ * Dealing goes by turns too: a dealer whose turn hasn't come has no deal duty, and the list's `waiting` says why.
  *
  * Its own duties: answer a request for one of its seats (paid if before the deadline; after it, still
  * useful while the request has no value yet), deal in a ceremony it is seated in, claim what it has
@@ -54,7 +58,10 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
     const e = l.opened;
     const c = l.committees.lookup(e);
     const d = positionIn(e);
-    if (d && c.phase === T.Phase.dealing && c.dealBy > now + MARGIN) {
+    // Dealing began when the last seat was taken, which set dealBy a ceremony length on.
+    const turn = d && c.phase === T.Phase.dealing ? dealTurn({ d, n: Number(c.n), now, dealStart: c.dealBy - l.ceremonySecs, ceremonySecs: l.ceremonySecs, finished: (p) => l.finished.member(seatKeyOf(e, p)) }) : undefined;
+    if (turn && !turn.go && !l.finished.member(seatKeyOf(e, d))) out.waiting = { key: `deal:${e}`, what: `waiting its turn to deal in epoch ${e} (position ${d}): after positions 1 to ${d - 1} have dealt`, latest: turn.latest };
+    if (turn?.go && c.dealBy > now + MARGIN) {
       if (!l.committed.member(seatKeyOf(e, d))) out.push({ key: `deal:${e}:commit`, what: `dealCommit (position ${d} of epoch ${e})`, circuit: 'dealCommit', epoch: e, position: d, t: Number(c.t) });
       else {
         for (let i = 1; i <= Number(c.n); i++) {
@@ -71,6 +78,7 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
   if (owed > 0n && owed >= claimAt) out.push({ key: 'claim', what: 'claim what it has earned', circuit: 'claim', amount: owed });
 
   if (!keeper) return out;
+  const keeperFrom = out.length;
 
   // ---- keeper: the ceremony
   if (l.opened > 0n && l.opened !== l.current) {
@@ -107,6 +115,14 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
       if (!o.active || hex(oid) === mine) continue;
       if (l.bonds.lookup(oid).read() < l.minBondSlots) out.push({ key: `standdown:${hex(oid)}`, what: `stand down ${hex(oid).slice(0, 12)} (bond below the minimum)`, circuit: 'standDown', keeper: true, operator: oid });
     }
+  }
+
+  // ---- whose turn each keeper duty is: a ceremony's seats and its finish each go to one keeper first
+  const active = [];
+  for (const [oid, o] of l.operators) if (o.active) active.push(hex(oid));
+  for (const x of out.slice(keeperFrom)) {
+    x.turnKey = x.circuit === 'seat' ? `seat:${x.epoch}` : x.key;
+    x.rank = keeperRank(x.turnKey, mine, active);
   }
   return out;
 };
