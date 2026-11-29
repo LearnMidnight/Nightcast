@@ -48,6 +48,16 @@ The pure circuits `requestId`, `requesterCommitmentOf`, `inputPoint`, `publicKey
 - `pk` fixes `sk` modulo `r`, and `G` and `H` lie in the prime-order subgroup, so `gamma = H·sk` depends only on `sk mod r`. Any witness that passes the key check (for example `sk + r`) gives the same `gamma`. In-circuit, the scalar is decomposed canonically and the multiplication is effectively mod `r`; off-circuit, the JS runtime rejects a scalar `≥ r` outright (a test checks this).
 - `H` is fixed when the request is made, not recomputed by the oracle. Compact documents that `hashToCurve` outputs "are not guaranteed to be unique" in-circuit; storing `H` at request time means that, whatever freedom exists, it belongs to the requester (who can't evaluate the VRF), not the oracle. The requester's proof still guarantees `H` is a valid `hashToCurve` output with unknown discrete logarithm.
 
+### What Midnight states about `hashToCurve` (issue #14)
+
+Midnight's own written description of the in-circuit behaviour is the doc comment on `hashToCurve` in `@midnight-ntwrk/compact-runtime` (`dist/built-ins.d.ts`), read on 23 Nov 2026. It says two things:
+- **Unknown discrete logarithm:** outputs have an unknown discrete logarithm with respect to the group base and to any other output. That is the assumption both the VRF and the threshold network rest on.
+- **Not unique:** outputs are not guaranteed to be unique, because a given input can be proven correct for more than one output.
+
+Nightcast's answer to the second point is the same in every contract. `H` is computed once, by `request`, and stored. Everything after that uses the stored `H`, so whoever answers can't choose between valid points. The threshold network also multiplies it by 8 to clear any small-order part ([THRESHOLD.md](THRESHOLD.md)). The freedom that remains belongs to whoever sends the request, who can't evaluate the result without the key.
+
+This is Midnight's documentation of the behaviour, not an audit of their implementation. Checking that the implementation matches it is part of the independent audit ([#15](https://github.com/LearnMidnight/Nightcast/issues/15)).
+
 ### Why it is unpredictable
 
 Computing `gamma` without `sk` means solving a discrete-log-type problem on Jubjub; the output is a hash of `gamma`. This is the standard EC-VRF argument (RFC 9381), with the ZK proof standing in for the DLEQ proof. Unlike RFC 9381, there is no standalone proof anyone can check off-chain: verification is the chain's check of the `fulfil` proof against the contract's verifier key.
@@ -193,8 +203,8 @@ The Nightcast contract itself is untouched, so its deployed verifier keys still 
 
 ## 6. Roadmap
 
-- Multiple oracles, with the output defined as the hash of every oracle's output for the same id (any one honest oracle keeps it unpredictable).
+- The threshold network: any 3 of 5 operators make each value with a key nobody holds whole ([THRESHOLD.md](THRESHOLD.md), [#10](https://github.com/LearnMidnight/Nightcast/issues/10)). On Preprod since 24 Nov 2026; the operators have run it by themselves since 28 Nov 2026.
 - Block-derived input once Compact exposes one.
 - On-chain consumer callbacks via cross-contract calls, replacing the embedded VRF (§5.1), once Preprod and Mainnet support them.
 - Pruning of old requests. (Request fees and oracle bonds are in v1, §4.3a.)
-- Written confirmation of `hashToCurve` in-circuit behaviour from Midnight, and an independent audit.
+- An independent audit ([#15](https://github.com/LearnMidnight/Nightcast/issues/15)), including that `hashToCurve` behaves as Midnight documents it (§2).
