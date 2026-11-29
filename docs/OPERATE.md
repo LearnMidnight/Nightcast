@@ -141,7 +141,7 @@ After `leave`, keep the operator running until its last committee has finished: 
 ## If something goes wrong
 
 - **`stalled: ... Stopping, to be started again`** in the log: the wallet lost the network. Docker starts it again; nothing to do.
-- **`the wallet is behind the chain: waiting a minute`**: the wallet was a block or two behind when it paid a fee. It tries again by itself, and starts again if it's still behind.
+- **`the wallet is behind the chain: stopping, to be started again`**: the wallet's view of DUST was behind the chain when it paid a fee. It starts again with a fresh view (about a minute) and carries on; nothing to do.
 - **`DUST coins have been booked for over 4 hours ... stopping, to be started again`**: coins held by a transaction that can no longer land. Opening the wallet again frees them; Docker starts it again, nothing to do.
 - **`waiting its turn to deal in epoch ...`**: dealers go one after another by position, so their calls don't refuse each other (each refused call still pays its fee). It deals as soon as the positions before it have finished, or at the time shown at the latest. Nothing to do.
 - **`... another keeper's turn first`**: shared jobs (seating, finishing a ceremony, finalising and settling requests, opening an epoch) go to one operator first, chosen from the job and the operators' ids. The others step in a few minutes later only if it hasn't been done. Nothing to do.

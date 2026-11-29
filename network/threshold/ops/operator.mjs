@@ -499,17 +499,20 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
   await coinsFirst();
   let quiet = 0;
   // Keeper duties go by turns (turns.mjs): this remembers when each was first seen, and what it has said it waits for.
+  // The order comes from the duty's turnKey (one for all of a ceremony's seats), but the wait counts from when each
+  // duty itself was first seen (each seat afresh): a keeper that stepped in for one seat waits its turn again for the
+  // next, instead of racing the keepers before it for the rest (29 Nov 2026, epoch 9: one seat refused that way).
   const turns = keeperClock();
   const told = new Set();
   const tell = (key, text) => { if (!told.has(key)) { told.add(key); say(text); } };
   for (;;) {
     const lNow = await read();
     const all = duties(lNow, options());
-    turns.offered(all.filter((x) => x.keeper).map((x) => x.turnKey));
-    const myTurn = (x) => !x.keeper || Date.now() >= turns.when(x.turnKey, x.rank);
+    turns.offered(all.filter((x) => x.keeper).map((x) => x.key));
+    const myTurn = (x) => !x.keeper || Date.now() >= turns.when(x.key, x.rank);
     const ready = (x) => !(notBefore.get(x.key) > Date.now()) && myTurn(x);
     if (all.waiting) tell(all.waiting.key, `${all.waiting.what}, or from ${clock(all.waiting.latest)} at the latest`);
-    for (const x of all) if (x.keeper && !myTurn(x) && !(notBefore.get(x.key) > Date.now())) tell(`${x.turnKey}:${x.rank}`, `${x.what}: another keeper's turn first (${x.rank} before this one); it steps in from ${new Date(turns.when(x.turnKey, x.rank)).toISOString().slice(11, 16)} UTC if it's still needed`);
+    for (const x of all) if (x.keeper && !myTurn(x) && !(notBefore.get(x.key) > Date.now())) tell(`${x.key}:${x.rank}`, `${x.what}: another keeper's turn first (${x.rank} before this one); it steps in from ${new Date(turns.when(x.key, x.rank)).toISOString().slice(11, 16)} UTC if it's still needed`);
     let d = all.find(ready);
     if (!d) {
       // Something to say now and then, so the log shows it is alive.
