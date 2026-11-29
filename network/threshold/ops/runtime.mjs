@@ -2,7 +2,7 @@
 // (24 to 27 Nov 2026): fees paid with several DUST coins, largest first; a call waits for DUST
 // rather than failing; each proof and transaction is timed and reported; a transaction the node
 // refuses is saved; and a watchdog ends the process with code 75 when the wallet loses the network
-// (no sign of life for `stall` minutes, a wallet still behind the chain after waiting a minute for it,
+// (no sign of life for `stall` minutes, a wallet behind the chain,
 // a sync that hasn't moved on for `openWait` minutes, or DUST coins booked for hours by transactions
 // that can no longer land), so whatever supervises it starts it again. Everything that uses it
 // re-reads the chain before acting, so starting again is always safe.
@@ -300,14 +300,11 @@ export const openRuntime = async (opts, f) => {
             log({ time: new Date().toISOString(), what, circuit, ok: false, provingSeconds: Math.round(proving / 100) / 10, totalSeconds: Math.round((Date.now() - started) / 100) / 10, tries: i, peakProofServerMiB: peak, error: text, tx: lastTx, saved });
             if (saved) say(`the refused transaction is saved: ${saved} (and .json)`);
             say(`FAIL ${what} (try ${i}; proof ${Math.round(proving / 1000)} s, ${Math.round((Date.now() - started) / 1000)} s in all${memory()}): ${text}${txText(lastTx)}`);
-            // A wallet a block or two behind the chain usually catches up within a minute (28 Nov 2026: each time a restart
-            // followed, the call went through just after it). Still behind after that: start again (the watchdog's code).
-            if (/Wallet\.Sync|DustTreesNotAtBlock|No Dust spend can be dated/i.test(text)) {
-              if (i >= 2) stop('the wallet is still behind the chain: stopping, to be started again with a fresh view of it');
-              say('the wallet is behind the chain: waiting a minute for it to catch up, then trying again');
-              await sleep(60_000);
-              continue;
-            }
+            // A wallet behind the chain doesn't catch up by waiting: start again at once (the watchdog's code), with a fresh
+            // view of it. Waiting a minute and trying again (#100) failed again every time in epoch 9's ceremony (29 Nov
+            // 2026), each try costing the wallet library's own 2 minutes of retrying, while a restart takes about one and
+            // the call went through just after it (28 Nov), as the v1 oracle found (deploy/src/wallet-health.ts).
+            if (/Wallet\.Sync|DustTreesNotAtBlock|No Dust spend can be dated/i.test(text)) stop('the wallet is behind the chain: stopping, to be started again with a fresh view of it');
             // A proof server that failed is not asked again at once: it may have run out of memory. A transaction
             // over its time allowance would be built the same way again, and each try books DUST coins.
             if (i >= 3 || /failed assert|assertion failed|Proof Server request failed|isn't sent|time to dismiss|Custom error: 231/i.test(text)) throw e;
