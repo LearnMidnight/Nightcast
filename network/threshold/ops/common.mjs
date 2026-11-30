@@ -176,7 +176,11 @@ export const withChain = async ({ network = 'preprod', proofServerPort, proofSer
   // else ~/nightcast-secrets/blockfrost-<network>.secret).
   const session = await connect(network, { proofServerPort, proofServerUrl, projectId: blockfrostProjectId(network), waitForBlockfrost: true });
   try {
-    const wallet = await openWallet(session, { seed: walletSeedFrom(walletFile), onWallet });
+    // A proof server given by URL is Docker's own (compose.yml): a whole Midnight proof server, so the wallet proves
+    // its fees there too. Left to itself, a URL means a remote prover for one contract (Lunardraw's player prover),
+    // and the wallet proves its fees in-process: about a minute more for every call (30 Nov 2026, op-1 in Docker:
+    // 100 s a call against the team's 40, so it was still dealing when the next position's turn came).
+    const wallet = await openWallet(session, { seed: walletSeedFrom(walletFile), onWallet, ...(proofServerUrl ? { prover: 'server', steadySubmit: false } : {}) });
     try {
       const providers = contractProviders(session, wallet, BUILD);
       const readState = async (a = address) => {

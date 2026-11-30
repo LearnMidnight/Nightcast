@@ -10,15 +10,20 @@
 //   for long. A slot is 10 minutes, or less when the ceremony is short.
 // - Keeper duties: each one has an order of operators, from a hash of the duty and each operator's id, so it is
 //   spread across them and every operator works out the same order from the chain alone. The first acts at once;
-//   each one after it waits a slot more (from when it first saw the duty), so it acts only if those before it didn't.
+//   each one after it waits a slot more (5 minutes, from when it first saw the duty), so it acts only if those before
+//   it didn't.
 //
 // No imports but node's own: checked with plain node (turns.check.mjs).
 import { createHash } from 'node:crypto';
 
 /** The longest slot a dealer waits for each position before it (seconds). */
 export const DEAL_SLOT = 600n;
-/** How long each keeper waits for each keeper before it in a duty's order (milliseconds). */
-export const KEEPER_SLOT_MS = 180_000;
+/**
+ * How long each keeper waits for each keeper before it in a duty's order (milliseconds): longer than one try can take
+ * (a proof, and the wallet library's 2 minutes of retrying a fee it can't date yet), so the next one doesn't send the
+ * same call while the first is still trying (30 Nov 2026, epoch 10's finish: at 3 minutes, both landed).
+ */
+export const KEEPER_SLOT_MS = 300_000;
 
 /** One dealer's slot: 10 minutes, or less so that every dealer's latest start is in the first half of the ceremony. */
 export const dealSlot = (ceremonySecs, n) => {
