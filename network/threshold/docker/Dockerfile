@@ -21,6 +21,11 @@ RUN npm ci --no-audit --no-fund \
 FROM node:22-bookworm-slim
 WORKDIR /app
 COPY --from=build /app /app
+# The compiled contract `keys` downloads lives in /data, outside /app, so Node looks for its packages from there
+# up to /node_modules, and found none (30 Nov 2026: "Cannot find package '@midnight-ntwrk/compact-runtime'
+# imported from /data/operator/build/contract/index.js"). /node_modules is the network package's, whose
+# compact-runtime is linked to the copy Midnight.js uses, as the checkout's own build is.
+RUN ln -s /app/network/node_modules /node_modules
 # Everything that is the operator's lives in /data: its folder (key, wallet, settings, the downloaded
 # build), the wallet's saved state, and the wallet's own key cache.
 ENV NIGHTCAST_OPERATOR_HOME=/data/operator \
