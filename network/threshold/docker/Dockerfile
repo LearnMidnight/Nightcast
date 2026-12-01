@@ -29,6 +29,7 @@ RUN ln -s /app/network/node_modules /node_modules
 # Everything that is the operator's lives in /data: its folder (key, wallet, settings, the downloaded
 # build), the wallet's saved state, and the wallet's own key cache.
 ENV NIGHTCAST_OPERATOR_HOME=/data/operator \
+    NIGHTCAST_OPERATOR_CLI="docker compose run --rm operator" \
     NIGHTCAST_STATE_DIR=/data/wallet-state \
     NIGHTCAST_KEY_CACHE=/data/cache/keys \
     NODE_ENV=production

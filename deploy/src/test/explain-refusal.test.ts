@@ -3,7 +3,7 @@ import { balanceReport, explainRefusals, isRefusal } from '../explain-refusal.js
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { failureText, feeSettings, readDustStart, skipLedgerV8DustHistory, timerSettings } from '../wallet.js';
+import { failureText, feeSettings, KNOWN_DUST_START, knownDustStart, readDustStart, skipLedgerV8DustHistory, timerSettings } from '../wallet.js';
 
 const refusal = () => Object.assign(new Error('Transaction submission error'), { cause: new Error('1010: Invalid Transaction: Custom error: 138') });
 
@@ -170,5 +170,18 @@ describe("a fresh wallet's DUST sync", () => {
     expect(readDustStart(file)).toBeUndefined();
     writeFileSync(file, 'not json');
     expect(readDustStart(file)).toBeUndefined();
+  });
+  it("knows Preprod's ledger 9 start without searching: the search finds nothing through Blockfrost", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dust-start-'));
+    const file = join(dir, 'preprod-dust-ledger9-start.json');
+    // nothing kept beside the wallet states: the one shipped here
+    expect(knownDustStart('preprod', file)).toEqual({ cursor: 1857961n, version: 2001100n });
+    expect(KNOWN_DUST_START.preprod).toEqual({ cursor: 1857961n, version: 2001100n });
+    // a kept file wins
+    writeFileSync(file, JSON.stringify({ network: 'preprod', cursor: '42', version: '7' }));
+    expect(knownDustStart('preprod', file)).toEqual({ cursor: 42n, version: 7n });
+    // a network that isn't listed is still searched
+    expect(knownDustStart('preview', join(dir, 'preview-dust-ledger9-start.json'))).toBeUndefined();
+    expect(knownDustStart('undeployed', join(dir, 'undeployed-dust-ledger9-start.json'))).toBeUndefined();
   });
 });

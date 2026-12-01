@@ -10,7 +10,7 @@
  *   nightcast-operator init | status | wallet | register | link | topup | claim | withdraw | leave | send | run ...
  *       See network/threshold/ops/operator.mjs.
  */
-import { homeOf } from './operator-env.mjs';
+import { cli, homeOf } from './operator-env.mjs';
 
 if (process.argv[2] === 'keys') {
   const { join } = await import('node:path');
@@ -19,7 +19,7 @@ if (process.argv[2] === 'keys') {
   const { values } = parseArgs({ allowPositionals: true, options: { home: { type: 'string' }, network: { type: 'string', default: 'preprod' }, release: { type: 'string' } } });
   try {
     await fetchBuild({ into: join(homeOf(), 'build'), release: values.release ?? releaseFile(values.network) });
-    process.stdout.write('Next: nightcast-operator init\n');
+    process.stdout.write(`Next: ${cli()} init\n`);
   } catch (e) {
     process.stdout.write(`stopped: ${e?.message ?? e}\n`);
     process.exitCode = 1;
@@ -31,7 +31,7 @@ if (process.argv[2] === 'keys') {
   const { fileURLToPath } = await import('node:url');
   const build = process.env.NIGHTCAST_TNET_BUILD ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'check', 'out-net');
   if (!existsSync(join(build, 'contract', 'index.js'))) {
-    process.stdout.write(`no compiled contract yet (looked in ${build}): run nightcast-operator keys first\n`);
+    process.stdout.write(`no compiled contract yet (looked in ${build}): run ${cli()} keys first\n`);
     process.exit(1);
   }
   await import('./operator.mjs');
