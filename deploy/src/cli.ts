@@ -10,6 +10,7 @@
  *   ./nightcast fingerprints
  *   ./nightcast wallet new  --out wallet.secret
  *   ./nightcast wallet show --network preprod --wallet wallet.secret
+ *   ./nightcast wallet send --network preprod --wallet wallet.secret --to mn_addr_... --amount 5 [--confirm]
  *   ./nightcast oracle     --network preprod --oracle oracle.secret --wallet wallet.secret
  *   ./nightcast request    --network preprod --requester requester.secret --wallet wallet.secret --wait
  *   ./nightcast status     --network preprod --id <request id>
@@ -64,8 +65,10 @@ import {
   walletAddress,
   walletBalances,
   waitForSpendableDust,
+  checkNightAddress,
 } from './network.js';
 import { failureText, walletStateFile } from './wallet.js';
+import { sendPlan } from './wallet-send.js';
 import { currentCommit, type DeploymentRecord, readRecord, recordPath, writeRecord } from './record.js';
 import { checkRequest } from './check.js';
 import { midnightBackend } from './mcp/backend.js';
@@ -101,6 +104,8 @@ const USAGE = `usage:
   ./nightcast wallet show  --network <network> --wallet <file> [--proof-server-port <port>]
   ./nightcast wallet forget --network <network> --wallet <file>
                            (set aside the wallet's saved sync state, so the next command syncs it from the start)
+  ./nightcast wallet send  --network <network> --wallet <file> --to <mn_addr_... address> (--amount <NIGHT> | --all) [--confirm] [--proof-server-port <port>]
+                           (send NIGHT to another wallet; without --confirm it only says what it would send. A transfer can't be undone)
   ./nightcast oracle       --network <network> --oracle <oracle secret file> --wallet <file> [--requesters <hex,...>] [--poll <seconds>] [--proof-server-port <port>]
   ./nightcast request      --network <network> --requester <requester secret file> --wallet <file> [--tag <text>] [--seed <64 hex>] [--deadline-mins 30] [--wait] [--proof-server-port <port>]
   ./nightcast status       --network <network> --id <request id>
@@ -367,6 +372,10 @@ const main = async (argv: string[]): Promise<number> => {
       address: { type: 'string' },
       'maintenance-key-file': { type: 'string' },
       'proof-server-port': { type: 'string' },
+      to: { type: 'string' },
+      amount: { type: 'string' },
+      all: { type: 'boolean', default: false },
+      confirm: { type: 'boolean', default: false },
       blockfrost: { type: 'string' },
       http: { type: 'string' },
       fee: { type: 'string' },
@@ -620,7 +629,56 @@ const main = async (argv: string[]): Promise<number> => {
         );
         return 0;
       }
-      if (sub !== 'show') throw new Error('usage: ./nightcast wallet <new|show|forget> ...');
+      if (sub === 'send') {
+        const usage = 'usage: ./nightcast wallet send --network <network> --wallet <file> --to <mn_addr_... address> (--amount <NIGHT> | --all) [--confirm]';
+        const network = networkArg(values.network);
+        const seed = walletSeed(values.wallet);
+        const to = values.to?.trim();
+        if (!seed || !to) throw new Error(usage);
+        const amount = nightArg(values.amount, '--amount');
+        return withSession(network, portArg(values['proof-server-port']), async (session) => {
+          // The address must be an unshielded one for this network, before the wallet is even opened.
+          try {
+            checkNightAddress(to, session.config.walletNetworkId);
+          } catch (err) {
+            throw new Error(`${to} is not a NIGHT address (mn_addr_...) on ${network}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          const wallet = await openWallet(session, walletOptions(network, seed));
+          try {
+            const from = walletAddress(wallet);
+            if (from === to) throw new Error("that is this wallet's own address");
+            const before = await walletBalances(wallet);
+            const plan = sendPlan(before.night, { amount, all: values.all });
+            process.stdout.write(
+              `From:   ${from}\nTo:     ${to}\nAmount: ${formatNight(plan.atoms)} NIGHT of the wallet's ${formatNight(before.night)}; ${formatNight(plan.left)} stays\n`,
+            );
+            if (!values.confirm) {
+              process.stdout.write('Nothing was sent. Check the address, then run it again with --confirm. A transfer can\'t be undone.\n');
+              return 0;
+            }
+            if (before.dustCoins < 1) throw new Error('the wallet has no DUST coin free to pay the fee with: try again in a few minutes');
+            const txId = await sendNight(wallet, to, plan.atoms, session.config.walletNetworkId);
+            process.stdout.write(`Sent: transaction ${txId}\n`);
+            // The wallet shows the NIGHT gone once the transaction is in a block.
+            const until = Date.now() + 10 * 60_000;
+            for (;;) {
+              const now = await walletBalances(wallet);
+              if (now.night <= before.night - plan.atoms) {
+                process.stdout.write(`It landed. The wallet now holds ${formatNight(now.night)} NIGHT.\n`);
+                return 0;
+              }
+              if (Date.now() > until) {
+                process.stdout.write("The wallet hasn't shown it landing within 10 minutes. Look up the transaction before sending anything again.\n");
+                return 1;
+              }
+              await new Promise((r) => setTimeout(r, 5_000));
+            }
+          } finally {
+            await wallet.stop().catch(() => undefined);
+          }
+        });
+      }
+      if (sub !== 'show') throw new Error('usage: ./nightcast wallet <new|show|forget|send> ...');
       const network = networkArg(values.network);
       const seed = walletSeed(values.wallet);
       return withSession(network, portArg(values['proof-server-port']), async (session) => {

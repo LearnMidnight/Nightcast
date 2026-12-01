@@ -682,6 +682,11 @@ export const pendingNightIn = (state: { unshielded: unknown }): bigint => {
   }
 };
 
+/** Throws unless `to` is an unshielded address (`mn_addr_...`) of the network with this wallet network id. */
+export const checkNightAddress = (to: string, networkId: string): void => {
+  MidnightBech32m.parse(to.trim()).decode(UnshieldedAddress, networkId as never);
+};
+
 /**
  * Send NIGHT from this wallet to an unshielded address (`mn_addr_...`).
  * Returns the transaction id once the node has taken it.
