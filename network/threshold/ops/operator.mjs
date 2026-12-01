@@ -503,6 +503,9 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
   // duty itself was first seen (each seat afresh): a keeper that stepped in for one seat waits its turn again for the
   // next, instead of racing the keepers before it for the rest (29 Nov 2026, epoch 9: one seat refused that way).
   const turns = keeperClock();
+  // What this process has done and seen land, and when: not done again within DONE_ONCE_MS (see below).
+  const doneAt = new Map();
+  const DONE_ONCE_MS = 30 * 60_000;
   const told = new Set();
   const tell = (key, text) => { if (!told.has(key)) { told.add(key); say(text); } };
   for (;;) {
@@ -510,7 +513,9 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
     const all = duties(lNow, options());
     turns.offered(all.filter((x) => x.keeper).map((x) => x.key));
     const myTurn = (x) => !x.keeper || Date.now() >= turns.when(x.key, x.rank);
-    const ready = (x) => !(notBefore.get(x.key) > Date.now()) && myTurn(x);
+    const justDone = (x) => Date.now() - (doneAt.get(x.key) ?? 0) < DONE_ONCE_MS;
+    for (const x of all) if (justDone(x)) tell(`done:${x.key}`, `${x.what}: this operator did that ${Math.round((Date.now() - doneAt.get(x.key)) / 60_000)} minutes ago, so the chain's view here is behind: leaving it`);
+    const ready = (x) => !(notBefore.get(x.key) > Date.now()) && !justDone(x) && myTurn(x);
     if (all.waiting) tell(all.waiting.key, `${all.waiting.what}, or from ${clock(all.waiting.latest)} at the latest`);
     for (const x of all) if (x.keeper && !myTurn(x) && !(notBefore.get(x.key) > Date.now())) tell(`${x.key}:${x.rank}`, `${x.what}: another keeper's turn first (${x.rank} before this one); it steps in from ${new Date(turns.when(x.key, x.rank)).toISOString().slice(11, 16)} UTC if it's still needed`);
     let d = all.find(ready);
@@ -533,6 +538,10 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
     }
     try {
       await perform(d, l);
+      // Done and seen on chain. If the chain's view goes stale it can ask for the same thing again (30 Nov 2026,
+      // epoch 12: the indexer served a view about 10 minutes old, house-1 sent a dealShare it had sent 9 minutes
+      // before, and paid for two refused calls). Each of these is done once, so it isn't sent again for a while.
+      if (d.key !== 'claim') doneAt.set(d.key, Date.now());
     } catch (e) {
       const text = errorText(e);
       // Another keeper's transaction landing first is the usual reason a keeper's call is refused.
