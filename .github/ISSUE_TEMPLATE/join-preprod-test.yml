@@ -1,0 +1,54 @@
+name: Join the Preprod test as an operator
+description: Run an operator on Nightcast's threshold network on Midnight Preprod, and get a test stake pool to vouch for it.
+title: "Join the Preprod test: "
+labels: ["operator-test"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying this. You don't need a stake pool to test: the Preprod contract lists **test pools**, and one of them will vouch for your operator.
+
+        **Before you open this:** follow the [operator guide](https://github.com/LearnMidnight/Nightcast/blob/main/docs/OPERATE.md) as far as step 2 (`init`). It prints your **operator id**.
+
+        **What happens next, on this issue:**
+        1. We reply with a test pool's public key.
+        2. You run `docker compose run --rm operator link --pool <that key> --valid-hours 72` (after step 4, `register`) and post the 32 bytes it prints.
+        3. We reply with the pool's signature, and you run `link --signature <it>`.
+
+        Everything asked for here is public. **Never post your Blockfrost project id, or anything from a `.secret` file or from `.env`.**
+  - type: input
+    id: operator
+    attributes:
+      label: Operator id
+      description: The 64 hex characters `init` printed as "operator id".
+      placeholder: fe090e946e20197f3b012e91d6dad7d39f7bafe50207ad601b9d0f028fa21b9b
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Where it runs
+      description: The operating system, memory and roughly where (a home machine, a cloud server). The guide asks for 4 CPU cores and 16 GB.
+      placeholder: Ubuntu 24.04, 16 GB, a cloud server
+    validations:
+      required: true
+  - type: dropdown
+    id: pool
+    attributes:
+      label: Do you run a Cardano stake pool?
+      description: Not needed for the test. It tells us who is likely to run an operator on the real network.
+      options:
+        - "Yes"
+        - "No"
+        - "Not yet, but I plan to"
+    validations:
+      required: true
+  - type: input
+    id: ticker
+    attributes:
+      label: Pool ticker (optional)
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything that went wrong or was unclear so far (optional)
+      description: The point of the test is to find these. Paste what the command printed, without secrets.

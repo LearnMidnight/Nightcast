@@ -114,13 +114,15 @@ export const newPoolFile = (file, name) => {
   writeSecret(file, { role: 'test-pool', name, secret: hex(Buffer.from(jwk.d, 'base64url')), public: pub });
   return pub;
 };
-/** A pool key file's signature over a 32-byte message, as the contract takes it. */
-export const poolSign = (file, message) => {
+/** A test pool key file's Ed25519 signature over a message: the 64 bytes (R then S), as `link --signature` takes them in hex. */
+export const poolSignRaw = (file, message) => {
   const k = readJson(file);
   if (k.role !== 'test-pool') throw new Error(`${file} is not a test pool key`);
   const key = createPrivateKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', d: Buffer.from(k.secret, 'hex').toString('base64url'), x: Buffer.from(k.public, 'hex').toString('base64url') } });
-  return poolSignatureFrom(sign(null, Buffer.from(message), key));
+  return sign(null, Buffer.from(message), key);
 };
+/** A pool key file's signature over a 32-byte message, as the contract takes it. */
+export const poolSign = (file, message) => poolSignatureFrom(poolSignRaw(file, message));
 /** A 64-byte Ed25519 signature (R then S, as RFC 8032 writes it) as the contract takes it. */
 export const poolSignatureFrom = (bytes) => {
   const g = Buffer.from(bytes);
