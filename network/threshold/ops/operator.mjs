@@ -154,7 +154,7 @@ const withOperator = async (f) => {
   // Proofs made with keys that aren't the contract's would only be refused, each after its fee is booked.
   const circuits = await checkAgainstChain(BUILD, { network: op.config.network, contract: op.config.contract, proofServerPort: op.config.proofServerPort, proofServerUrl: op.config.proofServerUrl });
   say(`the compiled contract here is the one on chain (all ${circuits} circuits' verifier keys match)`);
-  say('opening the wallet (the first time it reads the chain\'s recent history, which can take an hour or two: it says how far it is every 30 s, and keeps its place if stopped)');
+  say('opening the wallet (the first time it reads the chain\'s recent history, about an hour on Preprod: it says how far it is every 30 s, and keeps its place if stopped)');
   return openRuntime({
     network: op.config.network, proofServerPort: op.config.proofServerPort, proofServerUrl: op.config.proofServerUrl, walletFile: files.wallet, address: op.config.contract, log: files.log, saveDir: home,
     dustSpends: values['dust-spends'], dustWait: values['dust-wait'], handlePrefix: `op-${short(op.key.id)}`,

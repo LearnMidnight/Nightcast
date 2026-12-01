@@ -68,7 +68,7 @@ Send tNIGHT to the wallet address from the [faucet](https://midnight-tmnight-pre
 docker compose run --rm operator wallet
 ```
 
-**The first time a wallet opens it reads the chain's recent history, which can take an hour or two.** It prints a line every 30 seconds saying how far each part is (`Syncing: shielded 41.2% (...), unshielded done, dust 93.0% (...)`), then the wallet's NIGHT and DUST. It saves its place every 2 minutes, so it can be stopped (`Ctrl-C`) and run again. After that first time, opening the wallet takes about a minute.
+**The first time a wallet opens it reads the chain's recent history: about an hour on Preprod** (53 minutes when measured on 1 Dec 2026). It prints a line every 30 seconds saying how far each part is (`Syncing: shielded 41.2% (...), unshielded done, dust 93.0% (...)`), then the wallet's NIGHT and DUST. It saves its place every 2 minutes, so it can be stopped (`Ctrl-C`) and run again. After that first time, opening the wallet takes about a minute.
 
 New NIGHT starts making DUST as soon as the wallet sees it, but DUST builds up over time: the first fees can take an hour or so to be covered. The commands wait for it.
 
