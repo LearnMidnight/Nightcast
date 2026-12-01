@@ -66,9 +66,10 @@ import {
   walletBalances,
   waitForSpendableDust,
   checkNightAddress,
+  nightNow,
 } from './network.js';
 import { failureText, walletStateFile } from './wallet.js';
-import { sendPlan } from './wallet-send.js';
+import { sendLanded, sendPlan } from './wallet-send.js';
 import { currentCommit, type DeploymentRecord, readRecord, recordPath, writeRecord } from './record.js';
 import { checkRequest } from './check.js';
 import { midnightBackend } from './mcp/backend.js';
@@ -659,11 +660,12 @@ const main = async (argv: string[]): Promise<number> => {
             if (before.dustCoins < 1) throw new Error('the wallet has no DUST coin free to pay the fee with: try again in a few minutes');
             const txId = await sendNight(wallet, to, plan.atoms, session.config.walletNetworkId);
             process.stdout.write(`Sent: transaction ${txId}\n`);
-            // The wallet shows the NIGHT gone once the transaction is in a block.
+            // In flight, the coin it spends is out of the wallet with all its change, so the balance drops at once:
+            // it has landed when nothing is booked any more and the change is back (sendLanded).
             const until = Date.now() + 10 * 60_000;
             for (;;) {
-              const now = await walletBalances(wallet);
-              if (now.night <= before.night - plan.atoms) {
+              const now = await nightNow(wallet);
+              if (sendLanded(before.night, plan.atoms, now)) {
                 process.stdout.write(`It landed. The wallet now holds ${formatNight(now.night)} NIGHT.\n`);
                 return 0;
               }

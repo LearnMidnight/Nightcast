@@ -682,6 +682,12 @@ export const pendingNightIn = (state: { unshielded: unknown }): bigint => {
   }
 };
 
+/** A synced wallet's NIGHT (atoms) now: what it can spend, and what is booked by transactions that haven't landed. */
+export const nightNow = async (wallet: MidnightWalletProvider): Promise<{ night: bigint; pending: bigint }> => {
+  const state = await firstValueFrom(wallet.wallet.state().pipe(filter((s) => s.isSynced)));
+  return { night: nightIn(state), pending: pendingNightIn(state) };
+};
+
 /** Throws unless `to` is an unshielded address (`mn_addr_...`) of the network with this wallet network id. */
 export const checkNightAddress = (to: string, networkId: string): void => {
   MidnightBech32m.parse(to.trim()).decode(UnshieldedAddress, networkId as never);
