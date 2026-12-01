@@ -106,6 +106,23 @@ export const readDustStart = (file: string): DustStart | undefined => {
 };
 
 /**
+ * Where each public network's DUST timeline reaches ledger 9, as the search below found it while it
+ * still could. Since Midnight's own Preprod node was retired (24 Nov 2026) the search finds nothing
+ * through Blockfrost, and a new wallet then replayed the whole DUST history: about six hours before a
+ * new operator's first command answered (found 1 Dec 2026, on the first operator made from nothing).
+ * It is a fact about the chain that doesn't change, so it ships here. A file beside the wallet states
+ * still wins, and a network that isn't listed is searched as before. If a listed network is ever
+ * reset, its entry must go.
+ */
+export const KNOWN_DUST_START: Readonly<Record<string, DustStart>> = {
+  preprod: { cursor: 1857961n, version: 2001100n },
+};
+
+/** The start a fresh wallet on `network` uses without searching: the saved file's, else the one known here. */
+export const knownDustStart = (network: string, file: string = dustStartFile(network)): DustStart | undefined =>
+  readDustStart(file) ?? KNOWN_DUST_START[network];
+
+/**
  * Where the chain's DUST timeline reaches ledger 9, for a fresh wallet to start from: the SDK's
  * own search of the indexer (one short subscription per halving of the timeline), run here rather
  * than inside the wallet's start, which gives it only 30 s; through Blockfrost it takes longer,
@@ -114,7 +131,7 @@ export const readDustStart = (file: string): DustStart | undefined => {
  */
 const dustStartFor = async (network: string, config: Parameters<typeof DustSync.findDustTimelineStart>[0], v9: bigint, logger: Logger): Promise<DustStart | undefined> => {
   const file = dustStartFile(network);
-  const known = readDustStart(file);
+  const known = knownDustStart(network, file);
   if (known) return known;
   logger.info('Finding where the DUST history reaches ledger 9 (once for this network)...');
   const started = Date.now();

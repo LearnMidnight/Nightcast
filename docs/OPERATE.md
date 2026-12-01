@@ -68,6 +68,8 @@ Send tNIGHT to the wallet address from the [faucet](https://midnight-tmnight-pre
 docker compose run --rm operator wallet
 ```
 
+**The first time a wallet opens it reads the chain's recent history, which can take an hour or two.** It prints a line every 30 seconds saying how far each part is (`Syncing: shielded 41.2% (...), unshielded done, dust 93.0% (...)`), then the wallet's NIGHT and DUST. It saves its place every 2 minutes, so it can be stopped (`Ctrl-C`) and run again. After that first time, opening the wallet takes about a minute.
+
 New NIGHT starts making DUST as soon as the wallet sees it, but DUST builds up over time: the first fees can take an hour or so to be covered. The commands wait for it.
 
 ## 4. Register
@@ -150,7 +152,8 @@ After `leave`, keep the operator running until its last committee has finished: 
 - **`waiting for DUST`**: the wallet needs more DUST for the next fee. It builds up from the wallet's NIGHT; more NIGHT makes it faster.
 - **`402` or `Project Over Limit`**: your Blockfrost project has used its daily allowance (it resets at midnight UTC). Each operator should have its own project.
 - **`the compiled contract here isn't the one on chain`**: run `keys` again.
-- **`another process is using ...`**: the operator (or another command) is running; stop it first.
+- **`another process is using ...`**: the operator (or another command) is running: wait for it, or stop it first. `docker ps` shows what is running (a one-off command is listed as `...-operator-run-...`; `docker stop <its name>` stops it). A command stopped within the last 3 minutes can still show here: try again then.
+- **`FATAL: Unable to initialize the API: disconnected from wss://rpc.midnight-preprod.blockfrost.io ... 1006:: Abnormal Closure`**, or lines starting `RPC-CORE:` that end the same way: Blockfrost's node closes one kind of connection, and the library that reports it calls that fatal. It isn't: the wallet carries on, and these appear at every start. Nothing to do.
 - Anything else: `docker compose logs --tail 100 operator`, and open an issue with what it says. Never paste the contents of `.env` or of a `.secret` file.
 
 ## Without Docker

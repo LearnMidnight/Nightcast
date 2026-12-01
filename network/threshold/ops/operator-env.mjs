@@ -3,6 +3,9 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+/** How this program is called where it runs, for the hints it prints (the Docker image says `docker compose run --rm operator`). */
+export const cli = () => process.env.NIGHTCAST_OPERATOR_CLI || 'nightcast-operator';
+
 /** The operator's folder: --home, else NIGHTCAST_OPERATOR_HOME, else ~/.nightcast-operator. */
 export const homeOf = (argv = process.argv) => {
   const i = argv.findIndex((a) => a === '--home' || a.startsWith('--home='));

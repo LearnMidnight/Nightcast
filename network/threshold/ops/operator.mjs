@@ -102,6 +102,17 @@ const lock = () => {
       const touch = setInterval(() => { try { const t = new Date(); utimesSync(files.lock, t, t); } catch { /* gone */ } }, 30_000);
       touch.unref();
       process.on('exit', () => { try { if (readFileSync(files.lock, 'utf8').trim() === me) unlinkSync(files.lock); } catch { /* gone already */ } });
+      // A command stopped from outside (Ctrl-C, docker stop) lets go of the folder at once. In a container this
+      // process is number 1, which ignores those signals unless it handles them: Ctrl-C did nothing, and docker
+      // stop killed it 10 s later with the lock still there, so the next command was refused for 3 minutes
+      // (1 Dec 2026). `run` stops in its own way; where it listens, this leaves the signal to it.
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        process.once(signal, () => {
+          if (process.listenerCount(signal) > 0) return;
+          say(`stopped (${signal})`);
+          process.exit(signal === 'SIGINT' ? 130 : 143);
+        });
+      }
       return;
     } catch (e) {
       if (e.code !== 'EEXIST') throw e;
@@ -109,7 +120,7 @@ const lock = () => {
       const fresh = Date.now() - statSync(files.lock).mtimeMs < 3 * 60_000;
       let running = fresh;
       if (fresh && host === hostname()) { try { process.kill(Number(pid), 0); running = Number(pid) !== process.pid; } catch { running = false; } }
-      if (running) throw new Error(`another process (${pid} on ${host}) is using ${home}: wait for it to finish, or stop it`);
+      if (running) throw new Error(`another process (${pid} on ${host}) is using ${home}: wait for it to finish, or stop it. One stopped in the last 3 minutes can still show here: try again then. With Docker, \`docker ps\` shows what is running`);
       unlinkSync(files.lock); // left by a process that has ended
     }
   }
@@ -143,7 +154,7 @@ const withOperator = async (f) => {
   // Proofs made with keys that aren't the contract's would only be refused, each after its fee is booked.
   const circuits = await checkAgainstChain(BUILD, { network: op.config.network, contract: op.config.contract, proofServerPort: op.config.proofServerPort, proofServerUrl: op.config.proofServerUrl });
   say(`the compiled contract here is the one on chain (all ${circuits} circuits' verifier keys match)`);
-  say('opening the wallet (the first time, catching up with the chain can take a while)');
+  say('opening the wallet (the first time it reads the chain\'s recent history, which can take an hour or two: it says how far it is every 30 s, and keeps its place if stopped)');
   return openRuntime({
     network: op.config.network, proofServerPort: op.config.proofServerPort, proofServerUrl: op.config.proofServerUrl, walletFile: files.wallet, address: op.config.contract, log: files.log, saveDir: home,
     dustSpends: values['dust-spends'], dustWait: values['dust-wait'], handlePrefix: `op-${short(op.key.id)}`,
