@@ -30,8 +30,18 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Select compiler ${{ env.COMPACT_TOOLCHAIN }}
+        env:
+          # `compact update` asks GitHub's API which releases exist. Unsigned, that is 60 requests an hour for
+          # the runner's shared address, and this step failed on "API rate limit exceeded" three times in a
+          # week (#106, #109, #111). The tool signs its requests when it finds a token; this one can only read.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          compact update "$COMPACT_TOOLCHAIN"
+          for try in 1 2 3; do
+            compact update "$COMPACT_TOOLCHAIN" && break
+            [ "$try" = 3 ] && exit 1
+            echo "::warning::compact update failed (try $try of 3): trying again in a minute"
+            sleep 60
+          done
           compact compile --version
           compact compile --language-version
 
@@ -160,7 +170,15 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Select compiler ${{ env.COMPACT_TOOLCHAIN }}
-        run: compact update "$COMPACT_TOOLCHAIN"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }} # as in the test job: signed requests aren't held to 60 an hour
+        run: |
+          for try in 1 2 3; do
+            compact update "$COMPACT_TOOLCHAIN" && break
+            [ "$try" = 3 ] && exit 1
+            echo "::warning::compact update failed (try $try of 3): trying again in a minute"
+            sleep 60
+          done
 
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
