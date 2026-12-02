@@ -411,7 +411,7 @@ const leave = () => withOperator(async ({ op, mine, read, call, shown, stamp, co
   await coinsFirst();
   await call('leave', 'leave', async () => (await mine()).callTx.leave(stamp()));
   await shown((x) => !x.operators.lookup(id).active, 'the leaving');
-  const e = [l.current, l.opened].filter((x) => x > 0n && positionOf(l, x, id));
+  const e = [...new Set([l.current, l.opened])].filter((x) => x > 0n && positionOf(l, x, id)); // the same epoch unless the next one is open
   say(`left: it won't be seated in new committees${e.length ? `. It still holds a seat in epoch ${e.join(' and ')}: keep it running until that's over` : ''}`);
   say(`its bond can be taken back from ${clock(nowSecs() + l.epochSecs)} (withdraw --all)`);
 });

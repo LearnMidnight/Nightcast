@@ -31,6 +31,9 @@
 #   bash tnet.sh stop                 stop a run (it can be started again: it goes on from what the chain shows)
 #   bash tnet.sh log [lines]          whether a run is going, and the end of run.log
 #   bash tnet.sh midnight             read-only: who produces Midnight's blocks on Preprod (for the real pool list)
+#   bash tnet.sh pool-key <n>         test pool n's public key, to give a tester for: link --pool <key>
+#   bash tnet.sh sign-link <n> <hex>  test pool n's signature over the 32 bytes that printed, for the tester's
+#                                     link --signature <it>. The pool's key stays in $DATA
 #   bash tnet.sh proof-restart        install this checkout's proof server unit (its memory settings) and restart it
 #   bash tnet.sh bundle               check the compiled contract against the chain and pack it for a GitHub release
 #                                     (/root/nightcast-net/threshold-net-build-preprod.tar.gz); prints its SHA-256
@@ -76,6 +79,14 @@ case "${1:-}" in
     node network/threshold/ops/keys.mjs pools --dir "$DATA" --count 12
     say "Independent operators (ids)"
     node network/threshold/ops/keys.mjs operators --dir "$DATA" --count 5
+    ;;
+  pool-key)
+    [ -n "${2:-}" ] || { echo "usage: bash tnet.sh pool-key <pool number>" >&2; exit 2; }
+    node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const p=j.pools.find((x)=>x.name===`pool-${process.argv[2]}`);if(!p){console.error("no such pool on the list");process.exit(1)}console.log(p.public)' "$DATA/pool-list.json" "$2"
+    ;;
+  sign-link)
+    [ -n "${3:-}" ] || { echo "usage: bash tnet.sh sign-link <pool number> <the 32 bytes link --pool printed, in hex>" >&2; exit 2; }
+    node network/threshold/ops/keys.mjs sign --dir "$DATA" --pool "$2" --message "$3"
     ;;
   deploy)
     [ -f "$DATA/pool-list.json" ] || { echo "no keys yet: run bash network/threshold/vm/tnet.sh keys first" >&2; exit 1; }

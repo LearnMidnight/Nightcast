@@ -21,7 +21,7 @@ You set it up once; after that it needs a machine that stays on.
 | Docker | [Docker Engine](https://docs.docker.com/engine/install/) with Compose (`docker compose version` should answer). |
 | A Blockfrost project | Free at [blockfrost.io](https://blockfrost.io): sign up, add a project, choose **Midnight Preprod**. You get a *project id*. It is how your operator reads the chain; keep it private. |
 | tNIGHT | Test NIGHT from the [Preprod faucet](https://midnight-tmnight-preprod.nethermind.dev/): the bond (12 tNIGHT on the test contract) and about 100 more, which the wallet uses to make DUST, Midnight's fee resource. It's free. |
-| A stake pool | Operators are Cardano stake pools: each one is backed by a pool on the contract's list. On Preprod the list holds **test pools**: [open an issue](https://github.com/LearnMidnight/Nightcast/issues) to ask for a test pool's key file. |
+| A stake pool | Operators are Cardano stake pools: each one is backed by a pool on the contract's list. On Preprod the list holds **test pools**, whose keys the Nightcast team keeps: [ask to join the test](https://github.com/LearnMidnight/Nightcast/issues/new?template=join-preprod-test.yml) and one will vouch for your operator (step 5). You need no stake pool of your own to test. |
 
 ## 1. Get Nightcast and set it up
 
@@ -78,25 +78,24 @@ New NIGHT starts making DUST as soon as the wallet sees it, but DUST builds up o
 docker compose run --rm operator register
 ```
 
-This puts down the bond (the contract's minimum and 2 slots more: 12 tNIGHT on Preprod) and records your operator on chain. The first time, the wallet also splits its NIGHT so that each fee can be paid with three DUST coins, which Midnight's current ledger needs for the larger calls. Allow 10 to 30 minutes.
+This puts down the bond (the contract's minimum and 2 slots more: 12 tNIGHT on Preprod) and records your operator on chain. The first time, the wallet also splits its NIGHT so that each fee can be paid with three DUST coins, which Midnight's current ledger needs for the larger calls. With DUST already in the wallet it takes a minute or two; a wallet still waiting for its first DUST can take up to an hour.
 
 ## 5. Link your stake pool
 
 Your operator takes its turn in committees once a stake pool on the contract's list vouches for it.
 
-**On Preprod, with a test pool's key file** (put it in the `data` folder first, say as `data/pool.secret`):
-
-```bash
-docker compose run --rm operator link --pool-key /data/pool.secret
-```
-
-**With a real pool's key**, in two steps, so the pool's key never comes near the operator:
+It takes two steps, so the pool's key never comes near the operator:
 
 ```bash
 docker compose run --rm operator link --pool <the pool's public key, or its .vkey file>
 ```
 
-This prints 32 bytes (as hex) for the pool's key to sign: they name this contract, your operator, and how long the signature is good for (24 hours). Sign them as raw bytes with the pool's Ed25519 key, wherever that key is kept, then:
+This prints 32 bytes (as hex) for the pool's key to sign: they name this contract, your operator, and how long the signature is good for (24 hours; `--valid-hours 72` gives three days).
+
+- **On Preprod (the test):** [ask to join the test](https://github.com/LearnMidnight/Nightcast/issues/new?template=join-preprod-test.yml) with your operator id from step 2. You are given a test pool's public key for the command above; post the 32 bytes it prints on the same issue, and the test pool's signature comes back. Add `--valid-hours 72`, so the signature is still good when the answer reaches you. None of these is a secret.
+- **With a real pool:** sign the 32 bytes as raw bytes with the pool's Ed25519 key, wherever that key is kept.
+
+Then:
 
 ```bash
 docker compose run --rm operator link --signature <the 64-byte signature, as hex>
