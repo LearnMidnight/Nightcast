@@ -281,6 +281,8 @@ const main = async () => {
           // is not tried again as it is (each try books DUST coins) and not kept as a transaction the node refused.
           r = await call(n === baseSpends ? what : `${what} (the fee paid with ${n} DUST coins)`, circuit, async () => {
             try { return await send(); } catch (e) {
+              // One that landed and failed on chain fails the same way again, and each try pays its fee.
+              if (/recorded on chain with status|FailFallible|FailEntirely/.test(errorText(e))) throw new Error(`it landed and failed on chain, so it isn't sent again: ${errorText(e).slice(0, 700)}`);
               if (lastLook?.check !== 'over') throw e;
               throw new Error(`isn't sent: it would take ${lastLook.ms} ms to dismiss, and its ${lastLook.bytes} bytes allow ${lastLook.allowedMs} ms`);
             }
@@ -390,7 +392,8 @@ const main = async () => {
     else say(`  balances now: network contract ${tn(a.balances.after.network)}, game ${tn(a.balances.after.game)} (no note of them before the request, so the fee isn't judged)`);
 
     // ---------------------------------------------------------------- 4. a wallet, directly
-    const direct = await step('direct', 'requestFor from the wallet itself (it pays the fee)', 'requestFor', async () => {
+    // On 3 Dec 2026 this landed and failed on chain three times running (FailFallible). A finding, not a reason to stop.
+    const direct = journal.directFailed ? undefined : await step('direct', 'requestFor from the wallet itself (it pays the fee)', 'requestFor', async () => {
       const at = stamp(lead);
       return oh.callTx.requestFor(tag1, at, bucketOf(at), refundTo);
     }, async (r) => {
@@ -400,8 +403,14 @@ const main = async () => {
         id, callerKind: Number(ol.lastCallerKind), caller: hex(ol.lastCaller), callerIsTheWalletAddress: hex(ol.lastCaller) === hex(meBytes),
         requester: hex(ol.requests.lookup(fromHex(id)).requester), gameRequester: hex(O.mod.pureCircuits.requesterOf(1n, gBytes.bytes)),
       };
+    }).catch((e) => {
+      if (!/landed and failed on chain/.test(errorText(e))) throw e;
+      journal.directFailed = { error: errorText(e).slice(0, 700), tx: sentTx, chain: lastLook };
+      save();
+      return undefined;
     });
-    say(`  a wallet calling directly is recorded as ${kindName(direct.callerKind)}${direct.callerKind === 2 ? (direct.callerIsTheWalletAddress ? ': its own address' : ` (${direct.caller}), not its unshielded address`) : ''}; its requester id ${direct.requester === direct.gameRequester ? 'IS THE SAME AS the game\'s' : 'differs from the game\'s'}`);
+    if (!direct) say(`  a wallet calling requestFor directly: it landed and failed on chain (${journal.directFailed.error.match(/status '(\w+)'/)?.[1] ?? 'see the results file'}). In memory such a call's caller is nobody; the chain may see another`);
+    else say(`  a wallet calling directly is recorded as ${kindName(direct.callerKind)}${direct.callerKind === 2 ? (direct.callerIsTheWalletAddress ? ': its own address' : ` (${direct.caller}), not its unshielded address`) : ''}; its requester id ${direct.requester === direct.gameRequester ? 'IS THE SAME AS the game\'s' : 'differs from the game\'s'}`);
 
     // ---------------------------------------------------------------- 5 and 6. the value, across contracts
     if (!journal.done.fulfil && (await ledgerAt(O, oAddr)).requests.lookup(id1).status === O.mod.Status.fulfilled) { journal.done.fulfil = { what: 'fulfil (found on the chain)' }; save(); }
@@ -437,15 +446,15 @@ const main = async () => {
 
     // ---------------------------------------------------------------- the verdict
     const t = journal.afterTake;
-    const good = a.callerKind === 1 && a.callerIsTheGame && a.idAsPredicted && a.feeMoved !== false && t.same && direct.requester !== direct.gameRequester;
+    const good = a.callerKind === 1 && a.callerIsTheGame && a.idAsPredicted && a.feeMoved !== false && t.same && (!direct || direct.requester !== direct.gameRequester);
     journal.verdict = good
-      ? 'PASS: a contract asked the network contract for a value and paid the fee in one transaction, was recorded as the caller, and read the value back in another'
+      ? `PASS: a contract asked the network contract for a value and paid the fee in one transaction, was recorded as the caller, and read the value back in another${direct ? '' : '. (A wallet calling requestFor directly failed on chain: wallets keep to `request`.)'}`
       : `CHECK: it ran, but ${[
         a.callerKind !== 1 || !a.callerIsTheGame ? 'the caller recorded was not the game' : '',
         !a.idAsPredicted ? 'the request id was not the predicted one' : '',
         a.feeMoved === false ? 'the balances are not what the fee should give' : '',
         !t.same ? 'the game\'s value is not the network contract\'s' : '',
-        direct.requester === direct.gameRequester ? 'a wallet got the game\'s requester id' : '',
+        direct && direct.requester === direct.gameRequester ? 'a wallet got the game\'s requester id' : '',
       ].filter(Boolean).join('; ')}`;
     journal.finished = new Date().toISOString();
     save();
@@ -479,7 +488,7 @@ for (const key of ['deployNetwork', 'deployGame', 'fund', 'ask', 'direct', 'fulf
   else if (journal.over[key]?.length) say(`${key}: not sent`);
   for (const t of journal.over[key] ?? []) say(`    not sent with ${t.dustSpends} DUST coins: ${t.ms} ms to dismiss, ${t.allowedMs} ms allowed at ${t.bytes?.toLocaleString('en')} bytes${t.nightInputs === undefined ? '' : ` (${t.calls} call${t.calls === 1 ? '' : 's'}, ${t.nightInputs} NIGHT in, ${t.nightOutputs} out)`}`);
 }
-if (journal.afterAsk) say(`caller of a contract's request: ${kindName(journal.afterAsk.callerKind)}${journal.afterAsk.callerIsTheGame ? ' (the game)' : ''}; of a wallet's: ${journal.done.direct ? kindName(journal.done.direct.callerKind) : 'not reached'}`);
+if (journal.afterAsk) say(`caller of a contract's request: ${kindName(journal.afterAsk.callerKind)}${journal.afterAsk.callerIsTheGame ? ' (the game)' : ''}; of a wallet's: ${journal.done.direct ? kindName(journal.done.direct.callerKind) : journal.directFailed ? 'the call landed and failed on chain' : 'not reached'}`);
 if (journal.senderPaid) say(`fee left to the sender: ${journal.senderPaid.accepted ? 'accepted' : 'refused'}`);
 say(journal.verdict);
 say(`written to ${resultsFile}${journal.finished ? '' : '. Run it again to go on from where it stopped'}`);
