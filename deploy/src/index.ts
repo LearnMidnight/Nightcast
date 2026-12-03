@@ -7,9 +7,11 @@
  * and stderr. For readable wallet sync errors, also import
  * `@nightcast/deploy/explain-errors` first thing in your program.
  */
+export { indexerTag, type OwnIndexer, ownIndexer } from './endpoints.js';
 export {
   BLOCKFROST,
   blockfrostProjectId,
+  blockfrostServes,
   connect,
   contractProviders,
   createLogger,
