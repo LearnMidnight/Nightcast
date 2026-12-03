@@ -17,6 +17,7 @@ import { Effect, Option } from 'effect';
 import type { Logger } from 'pino';
 import { SyncService as DustSync } from '@midnightntwrk/wallet-sdk/dust/v2';
 import { releaseStaleDustBookings } from './dust-bookings.js';
+import { indexerTag } from './endpoints.js';
 import {
   Capabilities,
   createKeystore,
@@ -65,9 +66,13 @@ export const keyCacheDir = (): string => process.env.NIGHTCAST_KEY_CACHE ?? join
 export const walletStateDir = (): string =>
   process.env.NIGHTCAST_STATE_DIR ?? join(homedir(), 'nightcast-secrets', 'wallet-state');
 
-/** One file per network and seed; the name reveals neither. */
-export const walletStateFile = (network: string, seed: string): string =>
-  join(walletStateDir(), `${network}-${createHash('sha256').update(`nightcast:${network}:${seed}`).digest('hex').slice(0, 16)}.json`);
+/**
+ * One file per network and seed; the name reveals neither. With another indexer than the network's
+ * usual one (endpoints.ts) the name carries that indexer's mark: a saved state is a position in
+ * one indexer's numbering of events, and is never resumed against another.
+ */
+export const walletStateFile = (network: string, seed: string, env: Record<string, string | undefined> = process.env): string =>
+  join(walletStateDir(), `${network}${indexerTag(env)}-${createHash('sha256').update(`nightcast:${network}:${seed}`).digest('hex').slice(0, 16)}.json`);
 
 /**
  * How many indexer events the shielded and dust wallets apply at once. The SDK
@@ -92,8 +97,9 @@ export const skipLedgerV8DustHistory = (env: NodeJS.ProcessEnv = process.env): b
 
 type DustStart = { cursor: bigint; version: bigint };
 
-/** Where `network`'s DUST timeline reaches ledger 9, once found: it never changes. */
-export const dustStartFile = (network: string): string => join(walletStateDir(), `${network}-dust-ledger9-start.json`);
+/** Where `network`'s DUST timeline reaches ledger 9, once found: it never changes (for one indexer: the name carries another indexer's mark). */
+export const dustStartFile = (network: string, env: Record<string, string | undefined> = process.env): string =>
+  join(walletStateDir(), `${network}${indexerTag(env)}-dust-ledger9-start.json`);
 
 export const readDustStart = (file: string): DustStart | undefined => {
   try {
@@ -113,14 +119,20 @@ export const readDustStart = (file: string): DustStart | undefined => {
  * It is a fact about the chain that doesn't change, so it ships here. A file beside the wallet states
  * still wins, and a network that isn't listed is searched as before. If a listed network is ever
  * reset, its entry must go.
+ * The numbers are positions in the usual indexer's numbering of events (Blockfrost's, for Preprod),
+ * so they are NOT used with another indexer (endpoints.ts): there the search runs, as it could
+ * before the node was retired.
  */
 export const KNOWN_DUST_START: Readonly<Record<string, DustStart>> = {
   preprod: { cursor: 1857961n, version: 2001100n },
 };
 
 /** The start a fresh wallet on `network` uses without searching: the saved file's, else the one known here. */
-export const knownDustStart = (network: string, file: string = dustStartFile(network)): DustStart | undefined =>
-  readDustStart(file) ?? KNOWN_DUST_START[network];
+export const knownDustStart = (
+  network: string,
+  file: string = dustStartFile(network),
+  env: Record<string, string | undefined> = process.env,
+): DustStart | undefined => readDustStart(file) ?? (indexerTag(env) ? undefined : KNOWN_DUST_START[network]);
 
 /**
  * Where the chain's DUST timeline reaches ledger 9, for a fresh wallet to start from: the SDK's

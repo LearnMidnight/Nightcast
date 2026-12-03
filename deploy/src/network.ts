@@ -67,7 +67,8 @@ const dockerDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'docker
 
 import { type DustTimeWallet, declareFeesAtDustTime } from './dust-time.js';
 import { type RefusalWallet, explainRefusals } from './explain-refusal.js';
-import { blockfrostGate, installMeter, reportUsage } from './blockfrost-meter.js';
+import { blockfrostGate, installMeter, isBlockfrostHost, reportUsage } from './blockfrost-meter.js';
+import { ownIndexer } from './endpoints.js';
 import { redact } from './redact-output.js';
 export { redact };
 
@@ -121,7 +122,9 @@ export type Session = {
  * on 23 November 2026 (410 ENDPOINT_DECOMMISSIONED); see
  * docs.midnight.network/guides/networks-and-environments.
  * NIGHTCAST_NODE_URL / NIGHTCAST_NODE_WS point at another node (your own, for
- * example); `blockfrost` there means the default.
+ * example), and NIGHTCAST_INDEXER_URL / NIGHTCAST_INDEXER_WS at another indexer
+ * (endpoints.ts); `blockfrost` there means the default. With all four pointed
+ * elsewhere no project id is needed, and nothing is asked of Blockfrost.
  */
 export const BLOCKFROST: Partial<Record<Network, { indexer: string; indexerWS: string; node: string; nodeWS: string }>> = {
   preprod: {
@@ -135,13 +138,24 @@ export const BLOCKFROST: Partial<Record<Network, { indexer: string; indexerWS: s
 /** The node endpoints for a Blockfrost-indexed network: Blockfrost's RPC unless NIGHTCAST_NODE_URL / NIGHTCAST_NODE_WS name another. */
 export const nodeEndpoints = (
   blockfrost: NonNullable<(typeof BLOCKFROST)[Network]>,
-  projectId: string,
+  projectId: string | undefined,
   env: Record<string, string | undefined> = process.env,
 ): { node: string; nodeWS: string } => {
   const own = (v: string | undefined) => (v && v !== 'blockfrost' ? v : undefined);
   const url = own(env.NIGHTCAST_NODE_URL?.trim());
   const ws = own(env.NIGHTCAST_NODE_WS?.trim());
-  return { node: url ?? withProjectId(blockfrost.node, projectId), nodeWS: ws ?? withProjectId(blockfrost.nodeWS, projectId) };
+  if ((!url || !ws) && !projectId) throw new Error("Blockfrost's node needs a project id");
+  return { node: url ?? withProjectId(blockfrost.node, projectId!), nodeWS: ws ?? withProjectId(blockfrost.nodeWS, projectId!) };
+};
+
+/** Which of a Blockfrost-served network's endpoints are still Blockfrost's, given the environment's overrides. */
+export const blockfrostServes = (
+  network: Network,
+  env: Record<string, string | undefined> = process.env,
+): { indexer: boolean; node: boolean } => {
+  if (!BLOCKFROST[network]) return { indexer: false, node: false };
+  const own = (v: string | undefined) => !!v?.trim() && v.trim() !== 'blockfrost';
+  return { indexer: !ownIndexer(env), node: !(own(env.NIGHTCAST_NODE_URL) && own(env.NIGHTCAST_NODE_WS)) };
 };
 
 /** Where `./nightcast blockfrost save` keeps the project id by default. */
@@ -172,30 +186,36 @@ const withProjectId = (url: string, projectId: string): string => {
 
 /**
  * Public endpoints (node, indexer) for a remote network; the proof server is
- * added by `connect`. Blockfrost-served networks need `projectId`.
+ * added by `connect`. A Blockfrost-served network needs `projectId` for
+ * whichever of its node and indexer the environment doesn't point elsewhere.
  */
 export const publicEndpoints = (
   network: Exclude<Network, 'local'>,
   logger: Logger,
   projectId?: string,
+  env: Record<string, string | undefined> = process.env,
 ): EnvironmentConfiguration => {
   const blockfrost = BLOCKFROST[network];
   if (blockfrost) {
-    if (!projectId) {
+    const own = ownIndexer(env);
+    const serves = blockfrostServes(network, env);
+    if ((serves.indexer || serves.node) && !projectId) {
       throw new Error(
         `${network} needs a Blockfrost project id (Midnight's own ${network} indexer was decommissioned on 9 October 2026).\n` +
           `  1. Sign up at https://blockfrost.io and create a project for Midnight ${network}.\n` +
           `  2. Run: ./nightcast blockfrost save --network ${network}\n` +
-          `     and paste the project id when asked.`,
+          `     and paste the project id when asked.\n` +
+          `With a node and an indexer of your own, none is needed: set NIGHTCAST_NODE_URL, NIGHTCAST_NODE_WS, NIGHTCAST_INDEXER_URL and NIGHTCAST_INDEXER_WS` +
+          (own ? ' (the indexer is set; the node is not).' : serves.node ? '.' : ' (the node is set; the indexer is not).'),
       );
     }
-    // Network ids from the testkit; the indexer and node are Blockfrost's.
+    // Network ids from the testkit; the indexer and node are Blockfrost's unless the environment names others.
     const base = new PreprodTestEnvironment(logger).getEnvironmentConfiguration();
     return {
       ...base,
-      indexer: withProjectId(blockfrost.indexer, projectId),
-      indexerWS: withProjectId(blockfrost.indexerWS, projectId),
-      ...nodeEndpoints(blockfrost, projectId),
+      indexer: own?.indexer ?? withProjectId(blockfrost.indexer, projectId!),
+      indexerWS: own?.indexerWS ?? withProjectId(blockfrost.indexerWS, projectId!),
+      ...nodeEndpoints(blockfrost, projectId, env),
       faucet: undefined,
     };
   }
@@ -229,8 +249,9 @@ const answers = async (
     });
     if (res.ok) return undefined;
     const body = (await res.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
+    const blockfrosts = (() => { try { return isBlockfrostHost(new URL(url).hostname); } catch { return false; } })();
     const hint =
-      res.status === 401 || res.status === 403
+      (res.status === 401 || res.status === 403) && blockfrosts
         ? ' (the Blockfrost project id was refused: check it is for this network)'
         : res.status === 410
           ? ' (this endpoint has been retired)'
@@ -367,7 +388,9 @@ export const connect = async (
   }
 
   const base = publicEndpoints(network, logger, opts.projectId);
-  if (BLOCKFROST[network]) await blockfrostGate({ probe: () => indexerStatus(base.indexer), logger, wait: opts.waitForBlockfrost === true });
+  // Blockfrost's request limit only matters to an indexer that is Blockfrost's.
+  if (blockfrostServes(network).indexer) await blockfrostGate({ probe: () => indexerStatus(base.indexer), logger, wait: opts.waitForBlockfrost === true });
+  else if (BLOCKFROST[network]) logger.info(`Using the indexer at ${redact(base.indexer)}${blockfrostServes(network).node ? " (and Blockfrost's node)" : ` and the node at ${redact(base.node)}`}`);
   const remote = opts.proofServerUrl?.replace(/\/+$/, '');
   if (remote !== undefined && !/^https?:\/\/[^\s/]+/.test(remote)) throw new Error(`not a prover address: ${opts.proofServerUrl}`);
   logger.info(
