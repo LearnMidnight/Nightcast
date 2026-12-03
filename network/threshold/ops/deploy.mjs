@@ -2,7 +2,7 @@
 /**
  * Deploy the Nightcast threshold network contract on a ledger 9 network and lock it.
  *
- * Its 18 circuits' verifier keys are too many for one transaction (a block's limits), so:
+ * Its circuits' verifier keys (20 of them) are too many for one transaction (a block's limits), so:
  *   1. the contract is deployed with as many circuits as fit (DEPLOY_BUDGET of a block, smallest
  *      key first) and a single-use maintenance key that exists only in this process's memory;
  *   2. the other circuits' keys are added in as few maintenance updates as fit;
