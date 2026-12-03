@@ -397,6 +397,40 @@ describe('two-DUST-spend option (ledger 9 OutsideTimeToDismiss workaround)', () 
     expect(choose({ NIGHTCAST_DUST_LARGEST_FIRST: '0' })).toBe('configured');
     expect(choose({ NIGHTCAST_DUST_LARGEST_FIRST: '1' })).toBe('largest');
   });
+
+  it('lets up to 8 coins be asked for, and raises a wallet patched while the most was 4', async () => {
+    const { pathToFileURL, fileURLToPath } = await import('node:url');
+    const script = fileURLToPath(new URL('../../scripts/patch-dust-two-spends.mjs', import.meta.url));
+    const m = (await import(pathToFileURL(script).href)) as {
+      patchSource: (src: string) => string; MAX_SPENDS: number; OLD_CAP_LINE: string; CAP_LINE: string;
+      BASE_CASE: string; SPREAD_END: string; HELPERS: string; NEW_BASE_CASE: string;
+    };
+    expect(m.MAX_SPENDS).toBe(8);
+    expect(m.HELPERS).toContain(m.CAP_LINE);
+    expect(m.HELPERS).not.toContain(m.OLD_CAP_LINE);
+    const wanted = (value: string | undefined) =>
+      (new Function('process', 'distributeFeeAcrossInputs', `${m.HELPERS}\nreturn __nightcastMinSpends();`) as (p: unknown, d: unknown) => number)(
+        { env: value === undefined ? {} : { NIGHTCAST_DUST_MIN_SPENDS: value } },
+        undefined,
+      );
+    expect([undefined, '1', '3', '6', '8', '12', 'many'].map(wanted)).toEqual([1, 1, 3, 6, 8, 8, 1]);
+
+    // a dust wallet as the patch left it while the most was 4: only that line changes, once
+    const wallet = [
+      'const distributeFeeAcrossInputs = (inputs, fee) => inputs.reduce(({ result, remaining }, input) => {',
+      '    return { result: [...result, { ...input, value: 0n }], remaining };',
+      '}, { result: [], remaining: fee }).result;',
+      'const go = () => {',
+      m.BASE_CASE,
+      '};',
+      '',
+    ].join('\n');
+    const now = m.patchSource(wallet);
+    const before = now.replace(m.CAP_LINE, m.OLD_CAP_LINE);
+    expect(before).not.toBe(now);
+    expect(m.patchSource(before)).toBe(now);
+    expect(m.patchSource(now)).toBe('already');
+  });
 });
 
 describe('dust fee-loop patch for other projects', () => {

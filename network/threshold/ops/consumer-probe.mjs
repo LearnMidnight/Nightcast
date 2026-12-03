@@ -21,8 +21,14 @@
  *   6. take: the game reads that value from the network contract, again across contracts;
  *   7. askPaidBySender: the same request with the fee left to the sender. This one may be refused:
  *      that is a finding, not a failure.
- * Each transaction's size, DUST spends and price against ledger 9's time allowance are reported, as
- * ops.mjs reports them. It spends about --fund + 1 tNIGHT (it stays in the throwaway contracts) and DUST.
+ * It spends about --fund + 1 tNIGHT (it stays in the throwaway contracts) and DUST.
+ *
+ * Ledger 9 allows a transaction 2 microseconds of checking for each of its bytes, and paying the fee with
+ * more DUST coins makes it bigger by more than it costs. So before a transaction is sent, the wallet's own
+ * check prices it with the chain's parameters (ops.mjs prices with the ledger's default ones, which came out
+ * about 5 ms low on Preprod on 3 Dec 2026). One that is over is NOT sent: the step is tried again with as
+ * many coins as the shortfall calls for (--dust-spends to start with, 8 at most), and what each step needed
+ * is part of what the probe finds.
  *
  * What is done is kept in <dir>/consumer-probe.json, so a run that stops (code 75: the wallet lost
  * the network, as in ops.mjs) goes on where it stopped when started again. The verdict and every
@@ -38,7 +44,7 @@ import { StateValue, encodeContractAddress } from '@midnight-ntwrk/compact-runti
 import { deployContract, findDeployedContract } from '@midnight-ntwrk/midnight-js/contracts';
 import { httpClientProofProvider } from '@midnight-ntwrk/midnight-js-http-client-proof-provider';
 import { NodeZkConfigProvider, nodeZkConfigRegistry } from '@midnight-ntwrk/midnight-js-node-zk-config-provider';
-import { unshieldedToken } from '@midnight-ntwrk/midnight-js-protocol/v9';
+import { Transaction, unshieldedToken } from '@midnight-ntwrk/midnight-js-protocol/v9';
 import { ROOT, errorText, fromHex, hex, jsonText, night, readJson, readRecord, say, sleep, tn } from './common.mjs';
 import { openRuntime } from './runtime.mjs';
 import { describeTx } from './threshold.mjs';
@@ -72,6 +78,9 @@ const G = await load('game', { organiserSecret: ({ privateState }) => [privateSt
 const journalFile = join(values.dir, 'consumer-probe.json');
 const resultsFile = join(values.dir, 'consumer-probe-results.json');
 const journal = existsSync(journalFile) ? readJson(journalFile) : { network: values.network, started: new Date().toISOString(), done: {} };
+// For each step: the DUST coins its fee is to be paid with once the first number proved too few, and each try that was over.
+journal.spends ??= {};
+journal.over ??= {};
 // The game's organiser secret and the draws' seeds: throwaway, for a throwaway contract, kept so a
 // run can go on after stopping.
 journal.organiserSecret ??= hex(webcrypto.getRandomValues(new Uint8Array(32)));
@@ -79,6 +88,28 @@ journal.seed1 ??= hex(webcrypto.getRandomValues(new Uint8Array(32)));
 journal.seed2 ??= hex(webcrypto.getRandomValues(new Uint8Array(32)));
 const save = () => writeFileSync(journalFile, jsonText(journal), { mode: 0o600 });
 save();
+
+// The most DUST coins a fee can be paid with (deploy/scripts/patch-dust-two-spends.mjs), and what one more is worth:
+// measured on 3 Dec 2026, a coin adds about 2.3 ms to dismiss and 3 KB, which is 6.0 ms of allowance.
+const MOST_SPENDS = 8;
+const MS_A_COIN = 3.6;
+const round3 = (x) => Math.round(x * 1000) / 1000;
+/** What a transaction is made of, besides what describeTx reads: its calls and the NIGHT the wallet put in. */
+const shapeOf = (handle) => {
+  try {
+    const tx = typeof handle.deserialize === 'function' ? handle.deserialize({ v9: Transaction }) : handle;
+    const d = { calls: 0, nightInputs: 0, nightOutputs: 0, dustRegistrations: 0 };
+    for (const intent of tx.intents.values()) {
+      d.calls += intent.actions?.length ?? 0;
+      d.dustRegistrations += intent.dustActions?.registrations?.length ?? 0;
+      for (const offer of [intent.guaranteedUnshieldedOffer, intent.fallibleUnshieldedOffer]) {
+        d.nightInputs += offer?.inputs?.length ?? 0;
+        d.nightOutputs += offer?.outputs?.length ?? 0;
+      }
+    }
+    return d;
+  } catch { return {}; }
+};
 
 const KINDS = ['nobody', 'a contract', 'a wallet'];
 const kindName = (k) => KINDS[Number(k)] ?? `kind ${k}`;
@@ -113,7 +144,8 @@ const main = async () => {
     network: values.network, proofServerPort: Number(values['proof-server-port']), walletFile: values.wallet, address: record.contractAddress,
     log: values.log, saveDir: values.dir, dustSpends: Number(values['dust-spends']), dustWait: Number(values['dust-wait']), stall: Number(values.stall),
     openWait: Number(values['open-wait']), lead: Number(values.lead), leadLink: Number(values['lead-cross']), proofContainer: values['proof-container'],
-  }, async ({ session, providers: base, readState, me, meBytes, l0, call, stamp, lead, leadLink: leadCross, alive, coinsNow, coinsText }) => {
+  }, async ({ session, wallet, providers: base, readState, me, meBytes, l0, call, stamp, lead, leadLink: leadCross, alive, coinsNow, coinsText, setSpends }) => {
+    const baseSpends = Math.max(1, Math.min(MOST_SPENDS, Number(values['dust-spends']) || 3));
     const fee = l0.requestFee;
     const funding = night(values.fund);
     if (funding < 2n * fee) throw new Error(`--fund ${values.fund} is less than two fees (${tn(2n * fee)})`);
@@ -140,9 +172,49 @@ const main = async () => {
         const v = t[k];
         if (typeof v !== 'function') return v;
         if (k !== 'submitTx') return v.bind(t);
-        return async (tx, ...rest) => { try { sentTx = describeTx(tx); } catch { /* left out */ } return v.call(t, tx, ...rest); };
+        return async (tx, ...rest) => { try { sentTx = { ...describeTx(tx), ...shapeOf(tx) }; } catch { /* left out */ } return v.call(t, tx, ...rest); };
       },
     });
+    // The chain's own parameters, as the wallet gets them with each fee it works out.
+    const facade = wallet.wallet;
+    let chainParams, lastLook;
+    if (facade.dust?.balanceTransactions) {
+      const inner = facade.dust.balanceTransactions.bind(facade.dust);
+      facade.dust.balanceTransactions = async (...a) => {
+        const r = await inner(...a);
+        chainParams = r?.blockData?.ledgerParameters ?? chainParams;
+        return r;
+      };
+    }
+    /** What the chain makes of a transaction about to be sent: its size, its time to dismiss, and the wallet's own check of it. */
+    const look = async (tx) => {
+      const d = {};
+      try {
+        const ltx = facade.accept ? facade.accept(tx) : tx;
+        d.bytes = ltx.serialize().length;
+        d.allowedMs = Math.max(15, round3(d.bytes * 0.002));
+        if (chainParams) { const c = ltx.cost(chainParams); d.ms = round3(Number(c.computeTime > c.readTime ? c.computeTime : c.readTime) / 1e9); }
+      } catch { /* left out */ }
+      if (!facade.validateTransaction) return d;
+      try {
+        await facade.validateTransaction(tx, { flags: { enforceBalancing: true, verifySignatures: true, enforceLimits: true } });
+        d.check = 'passes';
+      } catch (e) {
+        const text = errorText(e);
+        const m = /would take ([\d.]+)\s*ms to dismiss[\s\S]*?size of (\d+) bytes[\s\S]*?at most ([\d.]+)\s*ms/.exec(text);
+        if (m) Object.assign(d, { check: 'over', ms: Number(m[1]), bytes: Number(m[2]), allowedMs: Number(m[3]) });
+        else Object.assign(d, { check: 'other', checkSays: text.slice(0, 300) });
+      }
+      alive();
+      return d;
+    };
+    // A transaction that is over its allowance is not sent: the node would refuse it, and the step is tried again with more coins.
+    const sendOn = facade.submitTransaction.bind(facade);
+    facade.submitTransaction = async (tx, ...rest) => {
+      lastLook = await look(tx).catch(() => undefined);
+      if (lastLook?.check === 'over') throw new Error('over its allowance: not sent');
+      return sendOn(tx, ...rest);
+    };
     /** Providers for one of the two contracts; `modules`: the compiled code of the contracts it calls, by address. */
     const providersFor = (c, modules = {}) => ({
       ...base,
@@ -190,20 +262,51 @@ const main = async () => {
       return last;
     };
 
-    /** One step: done once, and remembered (with what the transaction looked like to the ledger's limits). */
+    /**
+     * One step: done once, and remembered with what the transaction looked like to the ledger's limits. If the
+     * wallet's check finds it over its time allowance it isn't sent, and the step is tried again with more coins.
+     */
     const step = async (key, what, circuit, send, more) => {
       if (journal.done[key]) { say(`done already: ${what}`); return journal.done[key]; }
-      const started = Date.now();
-      proving = 0;
-      sentTx = undefined;
-      const r = await call(what, circuit, send);
-      const row = {
-        what, time: new Date().toISOString(), txId: r.public?.txId, seconds: Math.round((Date.now() - started) / 1000), provingSeconds: Math.round(proving / 100) / 10,
-        tx: sentTx, ...(more ? await more(r) : {}),
-      };
-      journal.done[key] = row;
-      save();
-      return row;
+      for (;;) {
+        const n = journal.spends[key] ?? baseSpends;
+        setSpends(n);
+        const started = Date.now();
+        proving = 0;
+        sentTx = undefined;
+        lastLook = undefined;
+        let r;
+        try {
+          // Midnight.js rewords a provider's failure, so the one thrown here is reworded for `call`: said this way it
+          // is not tried again as it is (each try books DUST coins) and not kept as a transaction the node refused.
+          r = await call(n === baseSpends ? what : `${what} (the fee paid with ${n} DUST coins)`, circuit, async () => {
+            try { return await send(); } catch (e) {
+              if (lastLook?.check !== 'over') throw e;
+              throw new Error(`isn't sent: it would take ${lastLook.ms} ms to dismiss, and its ${lastLook.bytes} bytes allow ${lastLook.allowedMs} ms`);
+            }
+          });
+        } catch (e) {
+          if (lastLook?.check !== 'over') throw e;
+          const used = sentTx?.dustSpends ?? n;
+          const tries = (journal.over[key] ??= []);
+          tries.push({ dustSpends: used, ms: lastLook.ms, allowedMs: lastLook.allowedMs, bytes: lastLook.bytes, calls: sentTx?.calls, nightInputs: sentTx?.nightInputs, nightOutputs: sentTx?.nightOutputs });
+          save();
+          if (used < n) throw new Error(`${what}: ${n} DUST coins were asked for and the wallet paid with ${used}. If the wallet has that many with DUST in them, the dust wallet installed here still stops at 4: run node deploy/scripts/patch-dust-two-spends.mjs in the checkout, then this again`);
+          const needed = used + Math.ceil((lastLook.ms - lastLook.allowedMs + 1) / MS_A_COIN);
+          if (needed > MOST_SPENDS || tries.length > 4) throw new Error(`${what} can't be sent: with ${used} DUST coins it would take ${lastLook.ms} ms to dismiss and its ${lastLook.bytes} bytes allow ${lastLook.allowedMs} ms; it would need about ${needed} coins, and ${MOST_SPENDS} is the most`);
+          journal.spends[key] = needed;
+          save();
+          say(`  not sent: with ${used} DUST coins it would take ${lastLook.ms} ms to dismiss, and its ${lastLook.bytes} bytes allow ${lastLook.allowedMs} ms. A coin more is worth about ${MS_A_COIN} ms: trying again with ${needed}`);
+          continue;
+        }
+        const row = {
+          what, time: new Date().toISOString(), txId: r.public?.txId, seconds: Math.round((Date.now() - started) / 1000), provingSeconds: Math.round(proving / 100) / 10,
+          tx: sentTx, chain: lastLook, ...(more ? await more(r) : {}),
+        };
+        journal.done[key] = row;
+        save();
+        return row;
+      }
     };
 
     const organiserSecret = fromHex(journal.organiserSecret);
@@ -349,7 +452,14 @@ const main = async () => {
   });
 };
 
-const txLine = (d) => (d ? `${d.bytes?.toLocaleString('en') ?? '?'} bytes, ${d.dustSpends ?? '?'} DUST spends, priced at ${d.pricedMs ?? '?'} ms of ${d.allowedMs ?? '?'} ms allowed${d.dismiss === 'over' ? ' (OVER)' : ''}` : 'no transaction details');
+// A sent transaction in one line: by the chain's parameters where the wallet's check gave them, else as ops.mjs prices it.
+const txLine = (row) => {
+  const d = row.tx, c = row.chain;
+  if (!d && !c) return 'no transaction details';
+  const made = d?.calls === undefined ? '' : `${d.calls} call${d.calls === 1 ? '' : 's'}, ${d.nightInputs} NIGHT in and ${d.nightOutputs} out, `;
+  const time = c?.ms !== undefined ? `${c.ms} ms to dismiss of ${c.allowedMs} ms allowed (the chain's parameters)` : `priced at ${d?.pricedMs ?? '?'} ms of ${d?.allowedMs ?? '?'} ms allowed (default parameters: low by about 5 ms on Preprod)`;
+  return `${made}${(c?.bytes ?? d?.bytes)?.toLocaleString('en') ?? '?'} bytes, ${d?.dustSpends ?? '?'} DUST coins, ${time}`;
+};
 try {
   await main();
 } catch (e) {
@@ -365,7 +475,9 @@ say('');
 say('== consumer probe');
 for (const key of ['deployNetwork', 'deployGame', 'fund', 'ask', 'direct', 'fulfil', 'take', 'askPaidBySender']) {
   const row = journal.done[key];
-  if (row) say(`${key}: ${row.seconds === undefined ? 'found on the chain' : `${row.seconds} s (proofs ${row.provingSeconds} s); ${txLine(row.tx)}`}`);
+  if (row) say(`${key}: ${row.seconds === undefined ? 'found on the chain' : `${row.seconds} s (proofs ${row.provingSeconds} s); ${txLine(row)}`}`);
+  else if (journal.over[key]?.length) say(`${key}: not sent`);
+  for (const t of journal.over[key] ?? []) say(`    not sent with ${t.dustSpends} DUST coins: ${t.ms} ms to dismiss, ${t.allowedMs} ms allowed at ${t.bytes?.toLocaleString('en')} bytes${t.nightInputs === undefined ? '' : ` (${t.calls} call${t.calls === 1 ? '' : 's'}, ${t.nightInputs} NIGHT in, ${t.nightOutputs} out)`}`);
 }
 if (journal.afterAsk) say(`caller of a contract's request: ${kindName(journal.afterAsk.callerKind)}${journal.afterAsk.callerIsTheGame ? ' (the game)' : ''}; of a wallet's: ${journal.done.direct ? kindName(journal.done.direct.callerKind) : 'not reached'}`);
 if (journal.senderPaid) say(`fee left to the sender: ${journal.senderPaid.accepted ? 'accepted' : 'refused'}`);

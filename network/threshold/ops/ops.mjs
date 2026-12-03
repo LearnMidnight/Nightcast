@@ -35,7 +35,7 @@
  *         recommend:<key>[:<address>] the operator's seat in the serving committee names a successor
  *                                     contract (a fixed test address by default): two-thirds of the
  *                                     seats, in two epochs in a row, record it
- *         spends:<n>                  pay the fees of the calls after it with n DUST coins (1 to 4)
+ *         spends:<n>                  pay the fees of the calls after it with n DUST coins (1 to 8)
  *         send:<address>:<tNIGHT>     send tNIGHT from the wallet to another (an operator's, to fund it)
  *         coins[:<n>]                 give the wallet n DUST coins to pay fees with (as many as
  *                                     --dust-spends by default): its NIGHT is split into n UTXOs
@@ -43,7 +43,7 @@
  *       Bonds and fees are paid from the wallet, and fees, bounties and bonds come back to it.
  *   Both: [--network preprod] [--proof-server-port 6304]
  *
- * Every fee is paid with --dust-spends DUST coins (3 by default, 4 at most; 1: as the wallet
+ * Every fee is paid with --dust-spends DUST coins (3 by default, 8 at most; 1: as the wallet
  * chooses). Ledger 9 allows a transaction 2 microseconds of checking for each of its bytes, and a
  * call with one DUST spend can come out over that (node error 1010, custom error 231: openEpoch
  * did on 24 Nov 2026, by 2.8 ms). Each further spend adds about 3 KB, so 6 ms of allowance, for
@@ -171,7 +171,7 @@ if (mode === 'status') {
         setSpends(a);
         say(`fees from here on: ${spends() === 1 ? 'one DUST coin' : `${spends()} DUST coins`}`);
       } else if (verb === 'coins') {
-        const n = Math.max(1, Math.min(4, Math.floor(Number(a ?? spends())) || 1));
+        const n = Math.max(1, Math.min(8, Math.floor(Number(a ?? spends())) || 1));
         const before = await coinsNow();
         if (before.dustCoins >= n) { say(`the wallet has ${before.dustCoins} DUST coins free: nothing to make`); continue; }
         say(`the wallet now: ${coinsText(await makeCoins(n))}`);
