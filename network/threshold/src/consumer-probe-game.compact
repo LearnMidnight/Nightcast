@@ -1,0 +1,104 @@
+// Nightcast consumer probe, the consumer's side (feasibility only): a stand-in for the Lunardraw
+// game that is to take its draw value from the threshold network. See consumer-probe-oracle.compact.
+//
+// `ask` is what Starfall's requestDraw is to become: the organiser (a witness, as in Starfall)
+// reveals a draw's seed, and the contract itself asks the network for a value, tagged with the
+// draw, paying the fee out of what it holds, all in one transaction. It can ask once for each
+// draw. `take` is what fulfilDraw is to become: anyone has the contract read the finished value
+// from the network. `askPaidBySender` is the same request with the fee left to whoever sends
+// the transaction, to find out whether the chain accepts that too.
+//
+// Compact 0.36.1.
+
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// The two circuits the threshold contract is to offer other contracts.
+contract Nightcast {
+  circuit requestFor(tag: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32>;
+  circuit valueFor(id: Bytes<32>): Bytes<32>;
+}
+
+struct AlphaPreimage {
+  domain: Bytes<32>;
+  deployment: ContractAddress;
+  drawId: Uint<32>;
+  seed: Bytes<32>;
+}
+
+export sealed ledger nightcast: Nightcast;
+export sealed ledger nightcastAddress: ContractAddress;
+export sealed ledger requestFee: Uint<128>;
+export sealed ledger organiser: Bytes<32>;
+// For each draw: the request it made, the seed it revealed, and the value it took.
+export ledger asked: Map<Uint<32>, Bytes<32>>;
+export ledger seeds: Map<Uint<32>, Bytes<32>>;
+export ledger drawn: Map<Uint<32>, Bytes<32>>;
+
+witness organiserSecret(): Bytes<32>;
+
+constructor(networkContract: Nightcast, networkAddr: ContractAddress, fee: Uint<128>, organiserCommitment: Bytes<32>) {
+  nightcast = disclose(networkContract);
+  nightcastAddress = disclose(networkAddr);
+  requestFee = disclose(fee);
+  organiser = disclose(organiserCommitment);
+}
+
+export pure circuit organiserCommitmentOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "consumer-probe:organiser:v0"), secret]);
+}
+
+// What a draw's request is tagged with: this contract, the draw and its seed.
+export pure circuit drawAlpha(deployment: ContractAddress, drawId: Uint<32>, seed: Bytes<32>): Bytes<32> {
+  return persistentHash<AlphaPreimage>(AlphaPreimage {
+    domain: pad(32, "consumer-probe:alpha:v0"),
+    deployment: deployment,
+    drawId: drawId,
+    seed: seed
+  });
+}
+
+circuit assertOrganiser(): [] {
+  assert(disclose(organiserCommitmentOf(organiserSecret()) == organiser), "not the organiser");
+}
+
+// Put tNIGHT into the contract (the sender's transaction supplies it), as ticket sales do.
+export circuit fund(amount: Uint<128>): [] {
+  receiveUnshielded(nativeToken(), disclose(amount));
+}
+
+// Draw n asks the network for its value, once, and pays the fee out of what this contract holds.
+export circuit ask(n: Uint<32>, seed: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  assertOrganiser();
+  const d = disclose(n);
+  const s = disclose(seed);
+  assert(!asked.member(d), "that draw has asked already");
+  const id = nightcast.requestFor(drawAlpha(kernel.self(), d, s), disclose(now), disclose(bucket), disclose(refundTo));
+  sendUnshielded(nativeToken(), requestFee, left<ContractAddress, UserAddress>(nightcastAddress));
+  asked.insert(d, id);
+  seeds.insert(d, s);
+  return id;
+}
+
+// The same, with the fee left to the sender of the transaction: this contract pays nothing.
+export circuit askPaidBySender(n: Uint<32>, seed: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  assertOrganiser();
+  const d = disclose(n);
+  const s = disclose(seed);
+  assert(!asked.member(d), "that draw has asked already");
+  const id = nightcast.requestFor(drawAlpha(kernel.self(), d, s), disclose(now), disclose(bucket), disclose(refundTo));
+  asked.insert(d, id);
+  seeds.insert(d, s);
+  return id;
+}
+
+// Anyone: draw n takes its finished value from the network, once.
+export circuit take(n: Uint<32>): Bytes<32> {
+  const d = disclose(n);
+  assert(asked.member(d), "that draw hasn't asked");
+  assert(!drawn.member(d), "that draw has its value");
+  const v = nightcast.valueFor(asked.lookup(d));
+  drawn.insert(d, v);
+  return v;
+}

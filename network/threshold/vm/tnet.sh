@@ -26,7 +26,7 @@
 #                                     (at the minimum bond) falls below it and is stood down. The next epoch is then
 #                                     sized without it; bring it back with: do topup:house-1:2 register:house-1
 #   bash tnet.sh do <action> ...      any of the actions (see network/threshold/ops/ops.mjs)
-#   bash tnet.sh bg <command> ...     first, epoch, ask, do or coins in the background: it goes on if the window closes or the
+#   bash tnet.sh bg <command> ...     first, epoch, ask, do, coins or consumer-probe in the background: it goes on if the window closes or the
 #                                     connection drops, and is started again if it stalls. Its output goes to $DATA/run.log
 #   bash tnet.sh stop                 stop a run (it can be started again: it goes on from what the chain shows)
 #   bash tnet.sh log [lines]          whether a run is going, and the end of run.log
@@ -34,6 +34,11 @@
 #   bash tnet.sh pool-key <n>         test pool n's public key, to give a tester for: link --pool <key>
 #   bash tnet.sh sign-link <n> <hex>  test pool n's signature over the 32 bytes that printed, for the tester's
 #                                     link --signature <it>. The pool's key stays in $DATA
+#   bash tnet.sh consumer-probe       can a contract ask the network for a value, pay for it and read it back, contract to
+#                                     contract (what Lunardraw's draws need)? Two throwaway contracts on Preprod, from the
+#                                     operators' wallet; the deployed network and the team are not touched, and the team can
+#                                     stay running. First: bash network/threshold/check/run-consumer.sh (compiles them and
+#                                     checks them in memory). Best run as: bash tnet.sh bg consumer-probe
 #   bash tnet.sh proof-restart        install this checkout's proof server unit (its memory settings) and restart it
 #   bash tnet.sh bundle               check the compiled contract against the chain and pack it for a GitHub release
 #                                     (/root/nightcast-net/threshold-net-build-preprod.tar.gz); prints its SHA-256
@@ -146,9 +151,21 @@ case "${1:-}" in
     # for DUST is one more small coin, which the wallet's own order would spend first (26 Nov 2026: 8 spends a fee).
     NIGHTCAST_DUST_LARGEST_FIRST=1 NIGHTCAST_REGISTER_NEW_NIGHT=1 NIGHTCAST_NODE_URL=blockfrost NIGHTCAST_NODE_WS=blockfrost node network/threshold/ops/ops.mjs do --wallet "$OPW" --dir "$DATA" --log "$DATA/proofs.jsonl" --proof-server-port "$PORT" --proof-container nightcast-net-proof "${@:2}"
     ;;
+  consumer-probe)
+    # Throwaway contracts from the operators' wallet. It acts for no seat, so the team can stay running; it takes its
+    # turn at the proof server with them.
+    [ -f network/threshold/check/out-consumer/game/contract/index.js ] || { echo "the probe's contracts aren't compiled: run bash network/threshold/check/run-consumer.sh first" >&2; exit 1; }
+    if systemctl is-active -q nightcast-net-operators; then echo "the old test's operators service is running and uses this wallet: stop it first (bash network/vm/net.sh stop)" >&2; exit 1; fi
+    curl -sf "http://127.0.0.1:$PORT/health" >/dev/null || { echo "the proof server on $PORT isn't answering: systemctl start nightcast-net-proof, wait a minute, and try again" >&2; exit 1; }
+    exec 9>"$DATA/.operators-wallet.lock"
+    flock -n 9 || { echo "another tnet.sh command is using the operators' wallet: wait for it to finish (bash network/threshold/vm/tnet.sh log)" >&2; exit 1; }
+    patch=$(node deploy/scripts/patch-dust-two-spends.mjs --check 2>&1) || { echo "$patch" >&2; echo "the dust wallet installed here isn't the one the several-DUST-spends option was written for: tell Claude what the line above says" >&2; exit 1; }
+    echo "$patch" | grep -Eq 'already there|added to' || { echo "$patch" >&2; echo "the several-DUST-spends option isn't installed (no dust wallet found): run npm ci in $REPO" >&2; exit 1; }
+    NIGHTCAST_PROOF_LOCK="$TEAM/.proof.lock" NIGHTCAST_DUST_LARGEST_FIRST=1 NIGHTCAST_REGISTER_NEW_NIGHT=1 NIGHTCAST_NODE_URL=blockfrost NIGHTCAST_NODE_WS=blockfrost node network/threshold/ops/consumer-probe.mjs --wallet "$OPW" --dir "$DATA" --log "$DATA/proofs.jsonl" --proof-server-port "$PORT" --proof-container nightcast-net-proof "${@:2}"
+    ;;
   bg)
-    case "${2:-}" in first|do|epoch|ask|void|rare|down|coins) ;; *) echo "bg takes one of: first, epoch, ask, void, rare, down, do, coins" >&2; exit 2 ;; esac
-    if pgrep -f 'node network/threshold/ops/[o]ps.mjs' >/dev/null; then echo "a run is already going: bash network/threshold/vm/tnet.sh log" >&2; exit 1; fi
+    case "${2:-}" in first|do|epoch|ask|void|rare|down|coins|consumer-probe) ;; *) echo "bg takes one of: first, epoch, ask, void, rare, down, do, coins, consumer-probe" >&2; exit 2 ;; esac
+    if pgrep -f 'node network/threshold/ops/(ops|consumer-probe)[.]mjs' >/dev/null; then echo "a run is already going: bash network/threshold/vm/tnet.sh log" >&2; exit 1; fi
     echo "==== $(date -u '+%Y-%m-%d %H:%M:%S') UTC: tnet.sh ${*:2}" >> "$DATA/run.log"
     # A run that stalls (the wallet lost the network) ends with code 75: start it again, up to six times.
     nohup bash -c 'for n in 1 2 3 4 5 6; do bash "$0" "$@"; code=$?; [ "$code" = 75 ] || exit "$code"; echo "== started again after a stall (start $((n + 1)) of 6)"; sleep 20; done; exit 75' "$REPO/network/threshold/vm/tnet.sh" "${@:2}" >> "$DATA/run.log" 2>&1 < /dev/null &
@@ -157,14 +174,15 @@ case "${1:-}" in
     tail -n 6 "$DATA/run.log"
     ;;
   stop)
-    pkill -f 'tnet[.]sh (first|do|epoch|ask|void|rare|down|coins)' || true
+    pkill -f 'tnet[.]sh (first|do|epoch|ask|void|rare|down|coins|consumer-probe)' || true
     pkill -f "ops[.]mjs do --wallet $OPW" || true
+    pkill -f "consumer-probe[.]mjs --wallet $OPW" || true
     sleep 3
-    if pgrep -f 'node network/threshold/ops/[o]ps.mjs' >/dev/null; then echo "still running: pgrep -af ops.mjs" >&2; exit 1; fi
+    if pgrep -f 'node network/threshold/ops/(ops|consumer-probe)[.]mjs' >/dev/null; then echo "still running: pgrep -af 'ops.mjs|consumer-probe.mjs'" >&2; exit 1; fi
     say "Stopped"
     ;;
   log)
-    if pgrep -f 'node network/threshold/ops/[o]ps.mjs' >/dev/null; then say "A run is going"; else say "Nothing is running"; fi
+    if pgrep -f 'node network/threshold/ops/(ops|consumer-probe)[.]mjs' >/dev/null; then say "A run is going"; else say "Nothing is running"; fi
     if [ -f "$DATA/run.log" ]; then tail -n "${2:-40}" "$DATA/run.log"; else echo "no background run has been started yet"; fi
     ;;
   team-setup)
