@@ -1,0 +1,196 @@
+// Nightcast consumer probe, the network's side (feasibility only: never deployed as the network).
+//
+// Lunardraw's draws are to take their value from the threshold network, contract to contract:
+// Starfall asks in the transaction that closes a draw, and reads the value in a later one. The
+// threshold contract's `request` can't be called by a contract (it asks its caller for two
+// witnesses, and a circuit called across contracts may not call any), and nothing in it hands a
+// finished value to a contract. So it is to get two circuits without witnesses:
+//
+//   requestFor(tag, now, bucket, refundTo): Bytes<32>   `request`, for a caller the chain names
+//   valueFor(id): Bytes<32>                             a finished request's value
+//
+// This contract is those two, with everything `request` does that could matter to the chain's
+// limits kept as it is in threshold-net.compact: the time check, the open-request counter, the id
+// from the contract's own counter, the fee taken in the call, the bucket check, hashToCurve times
+// 8, and the same Request record. What is left out is the committee: `fulfil` stands in for its
+// answers and `finalise`, and gives a value anyone can work out (a hash of H). It is NOT random.
+//
+// What the probe is to show, with consumer-probe-game.compact calling this on Preprod:
+//   1. a call across contracts into requestFor, with the fee paid in the same transaction, is
+//      accepted by the chain (two proofs in one transaction, inside ledger 9's time allowance);
+//   2. what kernel.caller() gives for a calling contract, and for a wallet calling directly
+//      (lastCallerKind, lastCaller): each caller is to have request ids nobody else can make;
+//   3. a call across contracts into valueFor brings the value back.
+//
+// The circuit that reads a value is NOT called valueOf: every JavaScript object already has a
+// valueOf, and the compiled contract keeps its circuits in plain objects by name.
+//
+// Compact 0.36.1.
+
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+export enum Status { pending, fulfilled }
+
+// As in threshold-net.compact, field for field.
+export struct Request {
+  epoch: Uint<64>;
+  status: Status;
+  requester: Bytes<32>;
+  tag: Bytes<32>;
+  point: JubjubPoint;
+  deadline: Uint<64>;
+  number: Uint<64>;
+  bucket: Uint<64>;
+  fee: Uint<128>;
+  refundTo: UserAddress;
+  settled: Boolean;
+  voided: Boolean;
+  slot: Boolean;
+  output: Bytes<32>;
+}
+
+struct IdPreimage {
+  domain: Bytes<32>;
+  deployment: ContractAddress;
+  number: Field;
+  requester: Bytes<32>;
+  tag: Bytes<32>;
+}
+
+struct CallerPreimage {
+  domain: Bytes<32>;
+  kind: Field;
+  caller: Bytes<32>;
+}
+
+struct OutputPreimage {
+  domain: Bytes<32>;
+  gamma: JubjubPoint;
+}
+
+export ledger requests: Map<Bytes<32>, Request>;
+export ledger nextRequest: Uint<64>;
+export ledger pending: Counter;
+// Stands in for the serving committee's `since`.
+export ledger since: Uint<64>;
+// What the last requestFor was told about its caller: 0 nobody, 1 a contract, 2 a wallet; and
+// that caller's 32 bytes (zeros for nobody).
+export ledger lastCallerKind: Uint<8>;
+export ledger lastCaller: Bytes<32>;
+export ledger lastRequest: Bytes<32>;
+export sealed ledger slack: Uint<64>;
+export sealed ledger answerSecs: Uint<64>;
+export sealed ledger epochSecs: Uint<64>;
+export sealed ledger maxPending: Uint<32>;
+export sealed ledger requestFee: Uint<128>;
+
+constructor(slackSecs: Uint<64>, epoch: Uint<64>, answer: Uint<64>, fee: Uint<128>, pendingMax: Uint<32>, start: Uint<64>) {
+  assert(slackSecs >= 60, "the time slack must be at least 60 seconds");
+  assert(answer >= 10 * slackSecs, "the answering time must be at least ten times the slack");
+  assert(epoch >= 6 * answer, "an epoch must be at least six answering times");
+  assert(fee > 0, "the fee must be something");
+  assert(pendingMax >= 1, "at least one request can be open");
+  slack = disclose(slackSecs);
+  epochSecs = disclose(epoch);
+  answerSecs = disclose(answer);
+  requestFee = disclose(fee);
+  maxPending = disclose(pendingMax);
+  since = disclose(start);
+}
+
+export pure circuit requestIdOf(deployment: ContractAddress, number: Uint<64>, requester: Bytes<32>, tag: Bytes<32>): Bytes<32> {
+  return persistentHash<IdPreimage>(IdPreimage { domain: pad(32, "nightcast:threshold-id:v1"), deployment: deployment, number: number as Field, requester: requester, tag: tag });
+}
+
+// The requester a caller is recorded as: its kind and its 32 bytes, so a contract and a wallet
+// that happened to share bytes would still differ.
+export pure circuit requesterOf(kind: Uint<8>, caller: Bytes<32>): Bytes<32> {
+  return persistentHash<CallerPreimage>(CallerPreimage { domain: pad(32, "nightcast:requester:caller:v0"), kind: kind as Field, caller: caller });
+}
+
+// The stand-in value for a request's point (anyone can work it out: it is not random).
+export pure circuit standInOutputOf(point: JubjubPoint): Bytes<32> {
+  return persistentHash<OutputPreimage>(OutputPreimage { domain: pad(32, "nightcast:consumer-probe:v0"), gamma: point });
+}
+
+pure circuit isIdentity(a: JubjubPoint): Boolean {
+  return jubjubPointX(a) == (0 as Field) && jubjubPointY(a) == (1 as Field);
+}
+
+// The time now, as the caller gives it: accepted only within `slack` seconds of the block's.
+circuit timeNow(at: Uint<64>): Uint<64> {
+  assert(at >= slack, "that time is out of range");
+  assert(blockTimeGte(at - slack) && blockTimeLt((at + slack) as Uint<64>), "that isn't the time now");
+  return at;
+}
+
+// `request` for a caller the chain names: no witness. The requester is whoever called (a
+// contract by its address, a wallet by its), and the answering time the deadline falls in is
+// given by the caller and checked, where `request` asks a witness for it.
+export circuit requestFor(tag: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  const at = timeNow(disclose(now));
+  assert(blockTimeLt((since + 4 * epochSecs) as Uint<64>), "the serving committee has overstayed: a new epoch must open first");
+  assert(pending.lessThan(maxPending), "too many requests are waiting to be settled");
+  pending.increment(1);
+  const who = kernel.caller();
+  const fromContract = who.is_some && who.value.is_left;
+  const fromWallet = who.is_some && !who.value.is_left;
+  const kind = fromContract ? (1 as Uint<8>) : (fromWallet ? (2 as Uint<8>) : (0 as Uint<8>));
+  const callerBytes = fromContract ? who.value.left.bytes : (fromWallet ? who.value.right.bytes : default<Bytes<32>>);
+  lastCallerKind = kind;
+  lastCaller = callerBytes;
+  const requester = requesterOf(kind, callerBytes);
+  const number = nextRequest;
+  const id = requestIdOf(kernel.self(), number, requester, disclose(tag));
+  nextRequest = (number + 1) as Uint<64>;
+  receiveUnshielded(nativeToken(), requestFee);
+  const deadline = (at + answerSecs) as Uint<64>;
+  const b = disclose(bucket);
+  assert(b * answerSecs <= deadline && deadline < (b + 1) * answerSecs, "that isn't the answering time the deadline falls in");
+  const h = ecMul(hashToCurve<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast:h2c:v0"), id]), (8 as Field) as JubjubScalar);
+  assert(!isIdentity(h), "that request has no usable point");
+  requests.insert(id, Request {
+    epoch: 1,
+    status: Status.pending,
+    requester: requester,
+    tag: disclose(tag),
+    point: h,
+    deadline: deadline,
+    number: number,
+    bucket: b,
+    fee: requestFee,
+    refundTo: disclose(refundTo),
+    settled: false,
+    voided: false,
+    slot: true,
+    output: default<Bytes<32>>
+  });
+  lastRequest = id;
+  return id;
+}
+
+// Stands in for the committee's answers and `finalise`: anyone gives a pending request its
+// stand-in value.
+export circuit fulfil(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(r.status == Status.pending, "already finalised");
+  const out = standInOutputOf(r.point);
+  if (r.slot) {
+    pending.decrement(1);
+  }
+  requests.insert(rid, Request { ...r, status: Status.fulfilled, output: out, slot: false });
+  return out;
+}
+
+// A finished request's value, for a contract (or anyone) to read in a call. No witness.
+export circuit valueFor(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(r.status == Status.fulfilled, "that request has no value yet");
+  return r.output;
+}

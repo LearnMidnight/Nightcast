@@ -15,8 +15,8 @@
  * fee, which is always one, and has no setting for more. This patch adds one:
  * with `NIGHTCAST_DUST_MIN_SPENDS=2` in the environment, once the fee is
  * covered by fewer coins than that, the largest other coins that hold DUST
- * are added (as long as the wallet has them), and every coin pays at least 1
- * speck so each is a real spend. (The first version added the smallest other
+ * are added (as long as the wallet has them; any number up to 8 can be asked
+ * for), and every coin pays at least 1 speck so each is a real spend. (The first version added the smallest other
  * coins: an empty one can't pay its speck, and on 11 Nov 2026 three of the
  * oracle's answers failed that way.) Without the variable nothing changes. A wallet with one
  * DUST coin still pays with one: give it a second NIGHT UTXO registered for
@@ -43,6 +43,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const MARKER = '/* nightcast: two dust spends */';
+/**
+ * The most coins NIGHTCAST_DUST_MIN_SPENDS can ask for. It was 4 until 3 Dec 2026, when a small contract call paid
+ * for from the wallet's NIGHT needed 6 on Preprod (36.7 ms to dismiss against 29.0 ms allowed with 3 coins, 39.0
+ * against 34.9 with 4: each coin adds about 2.3 ms and 6.0 ms of allowance).
+ */
+export const MAX_SPENDS = 8;
+/** The line that caps it, as the patch wrote it before and as it writes it now: a wallet patched before is raised. */
+export const OLD_CAP_LINE = '    return Number.isFinite(n) && n > 1 ? Math.min(n, 4) : 1;';
+export const CAP_LINE = `    return Number.isFinite(n) && n > 1 ? Math.min(n, ${MAX_SPENDS}) : 1;`;
 export const LARGEST_MARKER = '/* nightcast: largest dust first */';
 /** Where the fee's coins are chosen (dust-wallet 5.1.0, dist/v2/Transacting.js). */
 export const SELECTION_CALL = 'selectWithLargestFirstRetry(select, this.getCoinSelection())';
@@ -59,7 +68,7 @@ export const HELPERS = `${MARKER}
 const __nightcastMinSpends = () => {
     const raw = typeof process !== 'undefined' ? process.env?.NIGHTCAST_DUST_MIN_SPENDS : undefined;
     const n = Number.parseInt(raw ?? '', 10);
-    return Number.isFinite(n) && n > 1 ? Math.min(n, 4) : 1;
+${CAP_LINE}
 };
 /** Like distributeFeeAcrossInputs, but with several coins asked for, every one pays at least 1 speck and the first the rest. */
 const __nightcastSpread = (inputs, fee) => {
@@ -94,6 +103,8 @@ export const patchSource = (src) => {
     if (out.split(BASE_CASE).length !== 2 || out.split(SPREAD_END).length !== 2) return 'unknown';
     out = out.replace(SPREAD_END, `${SPREAD_END}${HELPERS}`).replace(BASE_CASE, NEW_BASE_CASE);
   }
+  // A wallet patched while the most was 4 coins.
+  if (out.includes(MARKER) && out.split(OLD_CAP_LINE).length === 2) out = out.replace(OLD_CAP_LINE, CAP_LINE);
   if (!out.includes(LARGEST_MARKER) && out.split(SELECTION_CALL).length === 2 && out.includes('const largestFirst = ')) {
     out = out.replace(SELECTION_CALL, NEW_SELECTION_CALL);
   }

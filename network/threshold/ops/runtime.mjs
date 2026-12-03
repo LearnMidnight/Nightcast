@@ -58,7 +58,7 @@ export const openRuntime = async (opts, f) => {
   // How many DUST coins pay each fee (the patched dust wallet reads this each time it balances a transaction).
   let wantSpends;
   const setSpends = (n) => {
-    wantSpends = Math.max(1, Math.min(4, Math.floor(Number(n)) || 1));
+    wantSpends = Math.max(1, Math.min(8, Math.floor(Number(n)) || 1));
     if (wantSpends > 1) process.env.NIGHTCAST_DUST_MIN_SPENDS = String(wantSpends);
     else delete process.env.NIGHTCAST_DUST_MIN_SPENDS;
   };
