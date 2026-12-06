@@ -184,4 +184,15 @@ describe("a fresh wallet's DUST sync", () => {
     expect(knownDustStart('preview', join(dir, 'preview-dust-ledger9-start.json'))).toBeUndefined();
     expect(knownDustStart('undeployed', join(dir, 'undeployed-dust-ledger9-start.json'))).toBeUndefined();
   });
+  it("does not use Preprod's shipped start with another indexer: it is a position in Blockfrost's numbering", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dust-start-own-'));
+    const file = join(dir, 'preprod-at-00000000-dust-ledger9-start.json');
+    const own = { NIGHTCAST_INDEXER_URL: 'http://127.0.0.1:8088/api/v4/graphql', NIGHTCAST_INDEXER_WS: 'ws://127.0.0.1:8088/api/v4/graphql/ws' };
+    expect(knownDustStart('preprod', file, own)).toBeUndefined();
+    // what the search found on that indexer, once kept, is used
+    writeFileSync(file, JSON.stringify({ network: 'preprod', cursor: '99', version: '2001100' }));
+    expect(knownDustStart('preprod', file, own)).toEqual({ cursor: 99n, version: 2001100n });
+    // and the usual indexer still has the shipped one
+    expect(knownDustStart('preprod', join(dir, 'none.json'), {})).toEqual(KNOWN_DUST_START.preprod);
+  });
 });

@@ -3,7 +3,9 @@ import { generateOperatorSecret, generateOracleSecretKey, NightcastSimulator, or
 import { checkRequest } from '../check.js';
 import { compareFingerprints, onChainFingerprints } from '../fingerprints.js';
 import { isLocked } from '../lock.js';
-import { blockfrostProjectId, createLogger, nodeEndpoints, publicEndpoints, redact } from '../network.js';
+import { indexerTag, ownIndexer } from '../endpoints.js';
+import { blockfrostProjectId, blockfrostServes, createLogger, nodeEndpoints, publicEndpoints, redact } from '../network.js';
+import { dustStartFile, walletStateFile } from '../wallet.js';
 import type { DeploymentRecord } from '../record.js';
 import { type ContractStateView, verifyDeployment } from '../verify.js';
 
@@ -149,6 +151,58 @@ describe('Blockfrost endpoints', () => {
 
   it('explains how to get a project id when there is none', () => {
     expect(() => publicEndpoints('preprod', logger)).toThrow(/blockfrost save/);
+  });
+
+  describe('with an indexer of your own', () => {
+    const indexer = { NIGHTCAST_INDEXER_URL: 'http://10.0.0.75:8088/api/v4/graphql', NIGHTCAST_INDEXER_WS: 'ws://10.0.0.75:8088/api/v4/graphql/ws' };
+    const node = { NIGHTCAST_NODE_URL: 'http://10.0.0.75:9944', NIGHTCAST_NODE_WS: 'ws://10.0.0.75:9944' };
+
+    it('uses it, and with a node of your own too asks nothing of Blockfrost and needs no project id', () => {
+      const c = publicEndpoints('preprod', logger, undefined, { ...indexer, ...node });
+      expect([c.indexer, c.indexerWS, c.node, c.nodeWS]).toEqual([indexer.NIGHTCAST_INDEXER_URL, indexer.NIGHTCAST_INDEXER_WS, node.NIGHTCAST_NODE_URL, node.NIGHTCAST_NODE_WS]);
+      expect(c.networkId).toBe('preprod');
+      expect(blockfrostServes('preprod', { ...indexer, ...node })).toEqual({ indexer: false, node: false });
+    });
+
+    it("still needs a project id for Blockfrost's node when only the indexer is yours, and says which is missing", () => {
+      expect(() => publicEndpoints('preprod', logger, undefined, indexer)).toThrow(/the indexer is set; the node is not/);
+      const c = publicEndpoints('preprod', logger, 'p', indexer);
+      expect(c.indexer).toBe(indexer.NIGHTCAST_INDEXER_URL);
+      expect(new URL(c.node).hostname).toMatch(/blockfrost\.io$/);
+      expect(new URL(c.node).searchParams.get('project_id')).toBe('p');
+      expect(blockfrostServes('preprod', indexer)).toEqual({ indexer: false, node: true });
+      // and the other way round
+      expect(() => publicEndpoints('preprod', logger, undefined, node)).toThrow(/the node is set; the indexer is not/);
+      expect(blockfrostServes('preprod', node)).toEqual({ indexer: true, node: false });
+      expect(blockfrostServes('preprod', {})).toEqual({ indexer: true, node: true });
+      expect(blockfrostServes('preview', {})).toEqual({ indexer: false, node: false });
+    });
+
+    it('takes both addresses or neither, of the right kind, and "blockfrost" for the usual one', () => {
+      expect(ownIndexer({})).toBeUndefined();
+      expect(ownIndexer({ NIGHTCAST_INDEXER_URL: 'blockfrost', NIGHTCAST_INDEXER_WS: ' blockfrost ' })).toBeUndefined();
+      expect(ownIndexer(indexer)).toEqual({ indexer: indexer.NIGHTCAST_INDEXER_URL, indexerWS: indexer.NIGHTCAST_INDEXER_WS });
+      expect(() => ownIndexer({ NIGHTCAST_INDEXER_URL: indexer.NIGHTCAST_INDEXER_URL })).toThrow(/go together.*Only NIGHTCAST_INDEXER_URL is set/s);
+      expect(() => ownIndexer({ NIGHTCAST_INDEXER_WS: indexer.NIGHTCAST_INDEXER_WS })).toThrow(/Only NIGHTCAST_INDEXER_WS is set/);
+      expect(() => ownIndexer({ NIGHTCAST_INDEXER_URL: indexer.NIGHTCAST_INDEXER_WS, NIGHTCAST_INDEXER_WS: indexer.NIGHTCAST_INDEXER_WS })).toThrow(/NIGHTCAST_INDEXER_URL must start with http/);
+      expect(() => ownIndexer({ NIGHTCAST_INDEXER_URL: indexer.NIGHTCAST_INDEXER_URL, NIGHTCAST_INDEXER_WS: indexer.NIGHTCAST_INDEXER_URL })).toThrow(/NIGHTCAST_INDEXER_WS must start with ws/);
+      expect(() => ownIndexer({ NIGHTCAST_INDEXER_URL: '10.0.0.75:8088', NIGHTCAST_INDEXER_WS: indexer.NIGHTCAST_INDEXER_WS })).toThrow(/NIGHTCAST_INDEXER_URL/);
+    });
+
+    it("keeps what a wallet read from it apart from what it read from the usual indexer", () => {
+      // the usual indexer: the names existing installations already have
+      expect(indexerTag({})).toBe('');
+      expect(walletStateFile('preprod', 'seed', {})).toMatch(/[\\/]preprod-[0-9a-f]{16}\.json$/);
+      expect(dustStartFile('preprod', {})).toMatch(/[\\/]preprod-dust-ledger9-start\.json$/);
+      // another indexer: its own mark, the same for the same indexer whatever follows the path
+      const tag = indexerTag(indexer);
+      expect(tag).toMatch(/^-at-[0-9a-f]{8}$/);
+      expect(indexerTag({ ...indexer, NIGHTCAST_INDEXER_URL: `${indexer.NIGHTCAST_INDEXER_URL}/` })).toBe(tag);
+      expect(indexerTag({ ...indexer, NIGHTCAST_INDEXER_URL: 'http://127.0.0.1:8088/api/v4/graphql' })).not.toBe(tag);
+      expect(walletStateFile('preprod', 'seed', indexer)).toMatch(new RegExp(`[\\\\/]preprod${tag}-[0-9a-f]{16}\\.json$`));
+      expect(walletStateFile('preprod', 'seed', indexer)).not.toBe(walletStateFile('preprod', 'seed', {}));
+      expect(dustStartFile('preprod', indexer)).toMatch(new RegExp(`[\\\\/]preprod${tag}-dust-ledger9-start\\.json$`));
+    });
   });
 
   it('needs no project id for Preview', () => {

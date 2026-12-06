@@ -2,7 +2,7 @@
 
 This is the hands-on guide to Nightcast v1, the single-oracle contract that is live on Preprod. For what Nightcast is, start with the [README](../README.md). For using the randomness in an app, the [developer guide](GUIDE.md) is shorter.
 
-**Chain access.** Midnight retired its own Preprod indexer (9 Oct 2026) and its public Preprod node (23 Nov 2026). Nightcast reaches Preprod through [Blockfrost](https://blockfrost.io) for both, so every command that touches Preprod needs a Blockfrost project id: `./nightcast blockfrost save` stores one. To use your own node instead, set `NIGHTCAST_NODE_URL` and `NIGHTCAST_NODE_WS`.
+**Chain access.** Midnight retired its own Preprod indexer (9 Oct 2026) and its public Preprod node (23 Nov 2026). Nightcast reaches Preprod through [Blockfrost](https://blockfrost.io) for both, so every command that touches Preprod needs a Blockfrost project id: `./nightcast blockfrost save` stores one. To use your own node instead, set `NIGHTCAST_NODE_URL` and `NIGHTCAST_NODE_WS`; for your own indexer, set `NIGHTCAST_INDEXER_URL` (its GraphQL address) and `NIGHTCAST_INDEXER_WS` (its WebSocket address). With all four set, no project id is needed and nothing is asked of Blockfrost. A wallet pointed at another indexer syncs afresh there: what it had read from Blockfrost's is kept apart, because two indexers need not number a chain's events alike. *The indexer setting is new (December 2026) and has not yet been run against an indexer of our own.*
 
 ## Build from source
 
