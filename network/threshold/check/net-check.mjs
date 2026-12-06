@@ -1,4 +1,4 @@
-// The threshold network, stage 13, in memory (compact-runtime): the registry and eight epochs in a
+// The threshold network, stage 14, in memory (compact-runtime): the registry and eight epochs in a
 // row on one contract. The committee's size follows the number of independents and of house
 // operators (1 of 1, 3 of 4, 3 of 5, 4 of 6, 4 of 7, or none: every combination is checked), seats
 // go round the ring of independents and then to the house, a ceremony that fails costs
@@ -7,10 +7,21 @@
 // reach the seats that answered in time, and the NIGHT the contract holds must always equal the
 // bonds, the forfeited penalties, the fees requests hold, what operators have earned and the dust.
 // An operator counts as independent only once a stake pool's Ed25519 key (real signatures, from
-// Node's crypto) on the contract's list has signed for it.
+// Node's crypto) on the contract's list has signed for it. And another contract (the consumer
+// probe's game, src/consumer-probe-game.compact) asks for a value and reads it back, in calls
+// across contracts.
+//
+// The compiled contract is read from NIGHTCAST_TNET_CHECK_BUILD (run-net.sh sets it; check/out-net
+// otherwise), and the compiled game from that folder's name with -consumer added.
 import { generateKeyPairSync, sign, webcrypto } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as rt from '@midnight-ntwrk/compact-runtime';
-import * as P from './out-net/contract/index.js';
+
+const BUILD = process.env.NIGHTCAST_TNET_CHECK_BUILD ?? fileURLToPath(new URL('./out-net', import.meta.url));
+const CONSUMER = `${BUILD.replace(/\/+$/, '')}-consumer`;
+const P = await import(pathToFileURL(join(BUILD, 'contract', 'index.js')).href);
 
 const r = rt.JUBJUB_SCALAR_MODULUS;
 const fp = 52435875175126190479447740508185965837690552500527637822603658699938581184513n; // the proof system's field
@@ -331,6 +342,95 @@ const sk1 = sharesOf(e1, p1);
 ok(eq(shareKeyOnChain(1n, 1), G(sk1[0])), "its share key on chain is its share's");
 await everySubset(e1, p1, sk1, 'draw 1');
 ok(pendingNow() === 0n, 'a request finalised with its answers in time no longer counts as open');
+
+// ---- another contract asks for a value and reads it back (requestFor, valueFor), on a copy of the state
+{
+  if (!existsSync(join(CONSUMER, 'contract', 'index.js'))) throw new Error(`no compiled consumer in ${CONSUMER}: run-net.sh compiles it`);
+  const GAME = await import(pathToFileURL(join(CONSUMER, 'contract', 'index.js')).href);
+  const before = snapshot();
+  // This contract's verifier keys, as a deployment has them: a call across contracts checks the called circuit's.
+  for (const f of readdirSync(join(BUILD, 'keys')).filter((n) => n.endsWith('.verifier'))) {
+    const op = new rt.ContractOperation();
+    op.verifierKey = readFileSync(join(BUILD, 'keys', f));
+    state.setOperation(f.slice(0, -'.verifier'.length), op);
+  }
+  const organiser = bytes('organiser');
+  const game = new GAME.Contract({ organiserSecret: ({ privateState }) => [privateState, privateState.organiser ?? bytes('somebody else')] });
+  const gameAddress = rt.sampleContractAddress();
+  const gameBytes = { bytes: rt.encodeContractAddress(gameAddress) };
+  const gState = (await game.initialState(rt.createConstructorContext({}, COIN), SELF(), SELF(), FEE, GAME.pureCircuits.organiserCommitmentOf(organiser))).currentContractState;
+  let gBalance = 0n;
+  const native = () => ({ tag: 'unshielded', raw: NATIVE });
+  /**
+   * One transaction rooted at the game, which may call this contract. `funding`: what the sender puts in. The chain's
+   * rule is applied: what the two contracts take in is exactly what they send each other plus the sender's funding.
+   */
+  const viaGame = async (circuit, args, { ps = { organiser }, funding = 0n } = {}) => {
+    state.balance = new Map([[native(), balance]]);
+    gState.balance = new Map([[native(), gBalance]]);
+    const ctx = rt.createCircuitContext({
+      circuitId: circuit, contractAddress: gameAddress, coinPublicKeyOrZswapState: COIN, contractState: gState, privateState: ps, time: now, parentBlockHash: '11'.repeat(32),
+      crossContract: {
+        stateProvider: { getContractState: async (_h, a) => (a === address ? state : a === gameAddress ? gState : undefined) },
+        moduleProvider: { resolve: (a) => (a === address ? async () => P : undefined) },
+      },
+    });
+    const out = await game.impureCircuits[circuit](ctx, ...args);
+    let netIn = 0n, netOut = 0n, gameIn = 0n, gameOut = 0n;
+    for (const c of out.context.callProofDataTrace) {
+      const fx = c.finalQueryContext.effects;
+      if (c.contractAddress === address) { netIn += sum(fx.unshieldedInputs); netOut += sum(fx.unshieldedOutputs); } else { gameIn += sum(fx.unshieldedInputs); gameOut += sum(fx.unshieldedOutputs); }
+    }
+    if (netIn + gameIn - gameOut - netOut !== funding) throw new Error(`${circuit}: the contracts take ${netIn + gameIn - gameOut - netOut} from the sender, expected ${funding}`);
+    if (gBalance + gameIn - gameOut < 0n) throw new Error(`${circuit}: the game would go below zero`);
+    balance += netIn - netOut;
+    gBalance += gameIn - gameOut;
+    const q = out.context.queryContexts;
+    if (q[address]) state.data = q[address].state;
+    if (q[gameAddress]) gState.data = q[gameAddress].state;
+    return { result: out.result, calls: out.context.callProofDataTrace.map((c) => `${c.contractAddress === address ? 'network' : 'game'}.${c.circuitId}`) };
+  };
+  const gl = () => GAME.ledger(gState.data);
+  const bucketNow = () => (BigInt(now) + ANSWER) / ANSWER;
+  const gameAsk = (n, seed, o = {}) => viaGame(o.circuit ?? 'ask', [BigInt(n), bytes(seed), BigInt(o.at ?? now), o.bucket ?? bucketNow(), { bytes: REFUND }], o.run);
+
+  await viaGame('fund', [3n * FEE], { funding: 3n * FEE });
+  const held = balance, number = ledger().nextRequest;
+  const asked = await gameAsk(1, 'seed 1');
+  const tag = GAME.pureCircuits.drawAlpha(gameBytes, 1n, bytes('seed 1'));
+  const requester = P.pureCircuits.contractRequesterOf(gameBytes);
+  const rid = P.pureCircuits.requestIdOf(SELF(), number, requester, tag);
+  ok(asked.calls.join(' > ') === 'network.requestFor > game.ask', `a game's draw asks in one transaction of two calls: ${asked.calls.join(' > ')}`);
+  ok(hexOf(asked.result) === hexOf(rid) && hexOf(gl().asked.lookup(1n)) === hexOf(rid) && ledger().requests.member(rid), "the id comes from this contract's counter, the game's address and the draw's tag, and the game keeps it");
+  const req = ledger().requests.lookup(rid);
+  ok(hexOf(req.requester) === hexOf(requester) && hexOf(requester) !== hexOf(P.pureCircuits.requesterCommitmentOf(gameBytes.bytes)), "the requester recorded is the calling contract, under a domain no wallet's requester can have");
+  ok(balance === held + FEE && gBalance === 2n * FEE && req.fee === FEE && req.epoch === 1n && req.deadline === BigInt(now) + ANSWER && req.bucket === bucketNow() && hexOf(req.refundTo.bytes) === hexOf(REFUND) && pendingNow() === 1n,
+    'the game paid the fee in that transaction, and the request is as `request` records one: this epoch, its deadline and answering time, open');
+  await fails(gameAsk(1, 'seed 1'), /asked already/, 'the game lets a draw ask once');
+  await fails(gameAsk(2, 'seed 2', { bucket: bucketNow() + 1n }), /answering time the deadline falls in/, 'a calling contract must give the answering time the deadline falls in');
+  await fails(gameAsk(2, 'seed 2', { at: now + Number(SLACK) + 5, bucket: (BigInt(now) + SLACK + 5n + ANSWER) / ANSWER }), /isn't the time now/, 'and the time now');
+  await fails(call('requestFor', [tag, BigInt(now), bucketNow(), { bytes: REFUND }]), /for a calling contract/, 'a wallet is refused requestFor: it uses request');
+  ok(balance === held + FEE && gBalance === 2n * FEE && ledger().nextRequest === number + 1n, 'nothing moved in the refused calls');
+  await fails(viaGame('take', [1n]), /no value yet/, "a contract can't read a value that isn't there");
+  await fails(call('valueFor', [bytes('no such request')]), /unknown request/, 'nor one for a request that was never made');
+  // the committee answers and finalises as for any request
+  await call('answer', [rid, 1n], { sk: sk1[0] });
+  const value = await fin(rid, [1]);
+  ok(hexOf(value) === hexOf(P.pureCircuits.outputOf(rt.ecMul(req.point, mod(D * p1.get(1)[0])))) && pendingNow() === 0n, "the committee answers a contract's request like any other: the off-chain 720·sk·H's value");
+  const took = await viaGame('take', [1n]);
+  ok(took.calls.join(' > ') === 'network.valueFor > game.take' && hexOf(took.result) === hexOf(value) && hexOf(gl().drawn.lookup(1n)) === hexOf(value), `the game reads the value in a call across contracts and keeps it: ${took.calls.join(' > ')}`);
+  ok(hexOf(await call('valueFor', [rid])) === hexOf(value), 'anyone can read a finalised value');
+  // the fee left to the sender of the transaction, and the limit on open requests
+  const afterValue = balance;
+  const paidBySender = await gameAsk(2, 'seed 2', { circuit: 'askPaidBySender', run: { funding: FEE } });
+  ok(paidBySender.calls.join(' > ') === 'network.requestFor > game.askPaidBySender' && gBalance === 2n * FEE && balance === afterValue + FEE, 'the fee can be left to the sender of the transaction: the game pays nothing');
+  await gameAsk(3, 'seed 3');
+  await gameAsk(4, 'seed 4');
+  ok(pendingNow() === MAXP && gBalance === 0n, 'a contract\'s requests count as open like any other');
+  await fails(gameAsk(5, 'seed 5'), /too many requests are waiting/, 'and one more is refused');
+  books('with requests a contract made');
+  restore(before);
+}
 const old = await ask('draw 1b');
 await call('answer', [old, 1n], { sk: sk1[0] });
 const oldExpected = P.pureCircuits.outputOf(rt.ecMul(ledger().requests.lookup(old).point, mod(D * p1.get(1)[0])));

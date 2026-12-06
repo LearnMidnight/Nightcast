@@ -1,4 +1,5 @@
-// Nightcast threshold network, stage 13 (after eight reviews, 23 and 24 Nov 2026; on Preprod for measurement since 24 Nov 2026).
+// Nightcast threshold network, stage 14: stage 13 (after eight reviews, 23 and 24 Nov 2026; on Preprod for measurement
+// since 24 Nov 2026) with `requestFor` and `valueFor`, so another contract can ask for a value and read it (3 Dec 2026).
 //
 // A committee of n operators (positions 1..n) shares one key that nobody holds. Any t of them
 // give the same random value for a request; fewer than t can't work it out. The design, the
@@ -49,6 +50,11 @@
 //   requests    request (the id comes from the contract's counter, the input point H is fixed
 //               then; the requester pays the fee), answer, finalise (any t answers, one value; a
 //               bounty to whoever sends it), settle, claim
+//   contracts   requestFor and valueFor: the same request, and its finished value, for another
+//               CONTRACT to call inside a transaction of its own (a game asks as it closes a
+//               draw, and reads the value in a later call). Neither calls a witness, which a
+//               circuit called across contracts may not. The requester is the calling contract's
+//               address as the chain gives it, so nobody else can make its requests.
 //   money       After a request's deadline, `settle`: if at least t seats answered in time, the
 //               fee is shared equally by the seats that answered in time (so answering fast
 //               can't shut the others out); if fewer did, it is void: the requester gets the
@@ -400,6 +406,12 @@ export pure circuit voteKey(e: Uint<64>, next: Bytes<32>): Bytes<32> {
 
 export pure circuit requesterCommitmentOf(secret: Bytes<32>): Bytes<32> {
   return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast:requester:v0"), secret]);
+}
+
+// The requester a calling contract is recorded as: its address, under a domain of its own, so it
+// can never be a wallet's requester commitment (a hash of a secret under another domain).
+export pure circuit contractRequesterOf(caller: ContractAddress): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast:requester:contract:v0"), caller.bytes]);
 }
 
 export pure circuit outputOf(gamma: JubjubPoint): Bytes<32> {
@@ -1029,25 +1041,22 @@ circuit keyOf(e: Uint<64>, i: Uint<8>): JubjubPoint {
 
 // ---------------------------------------------------------------- requests
 
-// Ask the serving committee for a random value, giving the time now: the committee has one
-// answering time from now. The id comes from the contract's own counter (and the caller's
-// requester secret and tag), so it can't be chosen, and the input point H is fixed now (times
-// 8, which clears any small-order part a hash-to-curve output could carry). The caller pays the
-// fee; `refundTo` gets it back if the request goes void. A committee that has served four epoch
-// lengths takes no more requests: a new epoch must open first. Returns the request id.
-export circuit request(tag: Bytes<32>, now: Uint<64>, refundTo: UserAddress): Bytes<32> {
-  const at = timeNow(disclose(now));
+// A request, for `request` and `requestFor`: the serving committee has one answering time from
+// `at`. The id comes from the contract's own counter (and the requester and the tag), so it can't
+// be chosen, and the input point H is fixed now (times 8, which clears any small-order part a
+// hash-to-curve output could carry). The fee is taken in this call; `refundTo` gets it back if the
+// request goes void. A committee that has served four epoch lengths takes no more requests: a new
+// epoch must open first. No witness is called here. Returns the request id.
+circuit takeRequest(at: Uint<64>, requester: Bytes<32>, tag: Bytes<32>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
   assert(current > 0, "no committee is serving yet");
   assert(blockTimeLt((committees.lookup(current).since + 4 * epochSecs) as Uint<64>), "the serving committee has overstayed: a new epoch must open first");
   assert(pending.lessThan(maxPending), "too many requests are waiting to be settled");
   pending.increment(1);
-  const requester = disclose(requesterCommitmentOf(requesterSecret()));
   const number = nextRequest;
-  const id = requestIdOf(kernel.self(), number, requester, disclose(tag));
+  const id = requestIdOf(kernel.self(), number, requester, tag);
   nextRequest = (number + 1) as Uint<64>;
   receiveUnshielded(nativeToken(), requestFee);
   const deadline = (at + answerSecs) as Uint<64>;
-  const bucket = disclose(bucketOf(deadline));
   assert(bucket * answerSecs <= deadline && deadline < (bucket + 1) * answerSecs, "that isn't the answering time the deadline falls in");
   const h = ecMul(hashToCurve<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast:h2c:v0"), id]), (8 as Field) as JubjubScalar);
   assert(!isIdentity(h), "that request has no usable point");
@@ -1055,19 +1064,56 @@ export circuit request(tag: Bytes<32>, now: Uint<64>, refundTo: UserAddress): By
     epoch: current,
     status: Status.pending,
     requester: requester,
-    tag: disclose(tag),
+    tag: tag,
     point: h,
     deadline: deadline,
     number: number,
     bucket: bucket,
     fee: requestFee,
-    refundTo: disclose(refundTo),
+    refundTo: refundTo,
     settled: false,
     voided: false,
     slot: true,
     output: default<Bytes<32>>
   });
   return id;
+}
+
+// Ask the serving committee for a random value, giving the time now. The requester is the caller's
+// requester secret (a witness: only its commitment is shown), and the caller pays the fee.
+// Returns the request id.
+export circuit request(tag: Bytes<32>, now: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  const at = timeNow(disclose(now));
+  const requester = disclose(requesterCommitmentOf(requesterSecret()));
+  const bucket = disclose(bucketOf((at + answerSecs) as Uint<64>));
+  return takeRequest(at, requester, disclose(tag), bucket, disclose(refundTo));
+}
+
+// `request` for another contract to call (a game asking in the transaction that closes its
+// draw). It calls no witness: a circuit called across contracts may not. The requester is the
+// calling contract itself, as the chain names it, so a contract's request ids can be made by
+// nobody else, and never match a wallet's. The answering time the deadline falls in is given by
+// the caller and checked. The fee is taken in this call, so the calling contract pays it in the
+// same transaction (or its sender does). `refundTo` is a wallet's address (a contract can only be
+// paid inside a call of its own): it gets the fee back if the request goes void.
+// ONLY a contract may call this: a wallet uses `request`. (On Preprod, 3 Dec 2026, a wallet
+// calling a circuit that read its caller landed and failed on chain, fee paid; this way a wallet
+// is refused before anything is sent.)
+export circuit requestFor(tag: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  const at = timeNow(disclose(now));
+  const who = kernel.caller();
+  assert(who.is_some && who.value.is_left, "requestFor is for a calling contract: a wallet uses request");
+  return takeRequest(at, contractRequesterOf(who.value.left), disclose(tag), disclose(bucket), disclose(refundTo));
+}
+
+// A finalised request's value, for another contract to read in a call (or anyone). No witness.
+// A request that went void and was answered late has its value too: the one it always had.
+export circuit valueFor(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(r.status == Status.fulfilled, "that request has no value yet");
+  return r.output;
 }
 
 // Position i of the request's committee posts its share Γ_i = sk_i·H, proving sk_i is its share
