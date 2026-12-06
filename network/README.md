@@ -12,7 +12,7 @@ Both are Compact 0.36 contracts for ledger 9.
 ## The threshold network
 
 - `threshold/src/threshold-net.compact`: the contract.
-- `threshold/check/`: in-memory checks. `bash threshold/check/run-net.sh` compiles the contract with keys into `threshold/check/out-net` and runs the 224 checks of `net-check.mjs`. It needs Compact 0.36.1 (`COMPACTC` points at the compiler) and `npm ci` at the top of the repository, then `npm install` here.
+- `threshold/check/`: in-memory checks. `bash threshold/check/run-net.sh` compiles the contract with keys and runs the 242 checks of `net-check.mjs`. The build goes to `threshold/check/out-net`; where a deployment is on record in `threshold/deployments`, that folder is the deployed contract's build and is left alone, and the compile goes to `threshold/check/out-net-next`. It needs Compact 0.36.1 (`COMPACTC` points at the compiler) and `npm ci` at the top of the repository, then `npm install` here.
 - `threshold/ops/`:
   - `keys.mjs house|pools|operators`: test keys. Secrets are written with mode 600 and never printed.
   - `deploy.mjs offline|deploy`: the deploy. The contract has more circuits than fit one transaction, so it is deployed with as many verifier keys as fit, the rest are added by maintenance updates, and then the maintenance authority is replaced by an empty committee: nobody can change the contract after that.

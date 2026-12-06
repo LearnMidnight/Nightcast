@@ -6,7 +6,7 @@ Nightcast v1 has one oracle. Its answers can't be chosen (the network checks a V
 
 A **committee** of *n* operators shares one key that nobody holds. Any *t* of them produce the same random value for a request, and fewer than *t* can't work it out. **Fewer than half of a committee can neither work out a value early nor stop one.** The contract seats each committee itself, runs the key ceremony, checks every share and pays the operators. It has no admin key, and nothing in it can be changed after deployment.
 
-The contract is [`network/threshold/src/threshold-net.compact`](../network/threshold/src/threshold-net.compact) (Compact 0.36.1, 18 circuits).
+The contract is [`network/threshold/src/threshold-net.compact`](../network/threshold/src/threshold-net.compact) (Compact 0.36.1, 20 circuits). The contract on Preprod was deployed before the last two, `requestFor` and `valueFor`, were added: see [On Preprod](#on-preprod).
 
 ## Contents
 
@@ -36,6 +36,7 @@ The contract is [`network/threshold/src/threshold-net.compact`](../network/thres
 | Epoch 3 and a successor | Bond topped up (anyone may) and withdrawn (an operator that had left took all of its bond; a serving one took everything above the minimum). Four of five seats of epoch 2 named a successor address, then epoch 3 opened, and four of five named it again, so the contract recorded it as the recommended successor (a test address at which no contract lives; nothing moves). |
 | Stand-down and a smaller committee | A void request took one house operator's bond below the minimum, and `standDown` (anyone may send it) stood it down. Epoch 4 was then sized from one independent and three house operators: 3 of 4, seated, dealt and serving from 27 Nov 2026 00:27 UTC. The operator topped up and registered again (house operators don't sit out). |
 | Calls proved | All 18 with real proofs, by 27 Nov 2026. |
+| Not in this deployment | `requestFor` and `valueFor`, added on 3 Dec 2026. A locked contract can't be changed, so they wait for the next deployment. They are compiled and checked in memory; neither has run on chain. |
 | First payment | After the deadline, `settle` shared the 0.5 tNIGHT fee: 0.1 to whoever finalised, 0.08 to each of the five members that answered in time, which each collected with `claim`. No bond touched, nothing forfeited. |
 
 ## How one random value is made
@@ -139,6 +140,7 @@ A miss is counted once per answering window, however many requests that window h
 ## Rules for consumers
 
 - **Commit before you ask.** A value is public as soon as *t* answers are on chain, before anyone finalises. Ticket sales, bets and anything else the value decides must close before the request is made.
+- **A contract can ask for itself.** `requestFor` is `request` for another contract to call inside a transaction of its own: a game asks as it closes a draw, and reads the finished value with `valueFor` in a later call. The requester recorded is the calling contract, so nobody else can make its request ids, and a wallet is refused (a wallet uses `request`). The fee is taken in that call; if the request goes void, it goes back to the wallet address the caller named.
 - **Never ask twice for the same draw.** A void request keeps its value and can be finalised later. A second request would be a second roll, which is exactly what a silent operator would want.
 
 ## Threat model
@@ -155,7 +157,7 @@ Everything rests on one assumption: fewer than half the seats of a committee wor
 | The requester tries many tags | Nothing | Ids come from the contract's counter, and values need the key |
 | A chain access point lies or stalls | Stale or false readings; it can't forge a transaction | Read from two or three and compare |
 | Midnight's block producers censor or reorder | Delays, which can turn into misses | Outside this design |
-| A bug in the circuits or the ceremony | Anything | Eight review passes, 224 in-memory checks, the Preprod run, and a human cryptographer before Mainnet |
+| A bug in the circuits or the ceremony | Anything | Eight review passes, 242 in-memory checks, the Preprod run, and a human cryptographer before Mainnet |
 
 ## Measurements
 
@@ -182,6 +184,8 @@ Real proofs on Preprod, 24 and 25 Nov 2026 (proof server 9.0.2 on an 8-vCPU VM, 
 
 A 3 of 5 ceremony is 37 calls and took about 25 minutes of calls from one wallet. One request with five answers and a finalise took 5 minutes; settling it and five claims took 3 more. No call has met Preprod's limit of 1,024 nodes a transaction; the largest so far are a void `settle` (317 steps) and an `openEpoch` that reviews a committee (278).
 
+`requestFor` and `valueFor` have not been proved on chain. Compiled with keys on 6 Dec 2026 (all 20 circuits in 244 s on the same VM), `requestFor`'s proving key is 24.7 MB, the size of `request`'s, and `valueFor`'s is 0.3 MB.
+
 **Where a call's work is checked.** A call's on-chain work is checked either before its fee is taken, where it counts towards the time-to-dismiss allowance below, or after, where it doesn't. The client decides which. Every heavy call so far has gone after, and several would be over the allowance if they hadn't: an `openEpoch` that reviews two committees is priced at about 77 to 82 ms against an allowance of 23 to 36 ms. Its 482 steps went after the fee even when paid with a single DUST spend.
 
 **Fee payment.** Ledger 9 allows a transaction 2 µs of checking per byte (at least 15 ms). Our transactions are paid with three DUST spends: `openEpoch` with one spend was refused (19.6 ms against 16.8 ms allowed at 8,415 bytes), even with the client versions that were meant to fix this ([midnight-ledger#838](https://github.com/midnightntwrk/midnight-ledger/issues/838)). Each extra spend adds about 3 KB, which raises the allowance by more than the spend costs. The wallet also has to be told to pay from its largest DUST coins first (`NIGHTCAST_DUST_LARGEST_FIRST=1`): by default it takes the smallest first, and an operator's wallet fills with small coins from the small payments it receives, so its fees doubled until this was set.
@@ -194,6 +198,7 @@ A 3 of 5 ceremony is 37 calls and took about 25 minutes of calls from one wallet
 | Pool list | `loadPools`, `linkPool` |
 | Epochs | `openEpoch`, `seat`, `dealCommit`, `dealShare`, `finish` |
 | Requests | `request`, `answer`, `finalise`, `settle` |
+| For other contracts | `requestFor`, `valueFor`: a request, and its finished value, for another contract to call. Neither uses a witness, which a circuit called across contracts may not. Not in the Preprod deployment. |
 | Successor | `recommend`: records an address that two-thirds of a committee name in two served epochs in a row. It moves nothing; operators and consumers move by their own choice. |
 
 Files:
@@ -201,7 +206,7 @@ Files:
 | Path | What it is |
 |---|---|
 | [`network/threshold/src/threshold-net.compact`](../network/threshold/src/threshold-net.compact) | The contract |
-| [`network/threshold/check/net-check.mjs`](../network/threshold/check/net-check.mjs) | 224 in-memory checks of every rule above, on the compiled contract (`bash network/threshold/check/run-net.sh`) |
+| [`network/threshold/check/net-check.mjs`](../network/threshold/check/net-check.mjs) | 242 in-memory checks of every rule above, on the compiled contract (`bash network/threshold/check/run-net.sh`) |
 | [`network/threshold/ops/`](../network/threshold/ops) | Deploy (`deploy.mjs`), keys (`keys.mjs`), and every call with timing and transaction reports (`ops.mjs`) |
 | [`network/threshold/vm/tnet.sh`](../network/threshold/vm/tnet.sh) | The Preprod test, as run |
 | `network/threshold/src/*-probe.compact` | Small contracts that checked the building blocks first: hash to curve, Ed25519 in a circuit, a proved deal |
