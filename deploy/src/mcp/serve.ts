@@ -132,6 +132,14 @@ export const runMcp = async (o: {
   restartWhen?: () => string | undefined;
   /** Today's Blockfrost request counts, shown on /health. */
   usage?: () => unknown;
+  /** How often the restart reasons are checked (default 10 s). */
+  checkEveryMs?: number;
+  /** After deciding to stop: how long open HTTP connections may finish before they are closed (default 5 s). */
+  stopGraceMs?: number;
+  /** After deciding to stop: exit regardless after this long (default 60 s), wallet shutdown included. */
+  stopDeadlineMs?: number;
+  /** How to exit when the deadline passes (tests replace it). */
+  exit?: (code: number) => void;
 }): Promise<number> => {
   const tools = nightcastTools(o.backend, o.limits);
   const limits = { ...DEFAULT_LIMITS, ...o.limits };
@@ -171,7 +179,7 @@ export const runMcp = async (o: {
         clearInterval(timer);
         resolve(RESTART);
       }
-    }, 10_000);
+    }, o.checkEveryMs ?? 10_000);
     const stop = () => {
       clearInterval(timer);
       resolve(0);
@@ -179,7 +187,24 @@ export const runMcp = async (o: {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   });
+  // Stopping waits for the HTTP connections and then (in the caller) for the wallet. If either never
+  // finishes, a restart hangs for ever with the service still "active" and its wallet shut: on 7 Dec 2026
+  // (23:50 CET) the server logged "Restarting" for coins stuck as booked and was still there 20 hours
+  // later, refusing LunaSpin's spins. So exit after a minute regardless (as the oracle has done since
+  // 16 Nov); systemd starts it again. Unref'd: it never keeps a finished process alive.
+  const exit = o.exit ?? ((c: number) => process.exit(c));
+  const deadline = setTimeout(() => {
+    process.stderr.write(`The MCP server didn't stop within ${Math.round((o.stopDeadlineMs ?? 60_000) / 1000)} s; exiting (${code}) anyway.\n`);
+    exit(code);
+  }, o.stopDeadlineMs ?? 60_000);
+  deadline.unref();
   sub?.unsubscribe();
-  await new Promise<void>((r) => server.close(() => r()));
+  const closed = new Promise<void>((r) => server.close(() => r()));
+  server.closeIdleConnections();
+  // A connection still open after the grace (a half-sent request, a client that never reads) is cut.
+  const cut = setTimeout(() => server.closeAllConnections(), o.stopGraceMs ?? 5_000);
+  cut.unref();
+  await closed;
+  clearTimeout(cut);
   return code;
 };
