@@ -2,13 +2,14 @@
  * The MCP server (issue #39), against the in-memory simulator: a fair raffle
  * end to end through the tools, the limits, and the HTTP transport.
  */
+import { connect, createServer } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { generateOperatorSecret, generateOracleSecretKey, NightcastSimulator, oraclePublicKey, Status } from '@nightcast/contract';
 import { listCommitment, pick } from '@nightcast/sdk';
 import { checkRequest } from '../check.js';
 import { clientOf, serveHttp } from '../mcp/http.js';
 import { handle, type Tool } from '../mcp/rpc.js';
-import { isStaleFee, positionsOf, SERVER_INFO, Watchdog } from '../mcp/serve.js';
+import { isStaleFee, positionsOf, RESTART, runMcp, SERVER_INFO, Watchdog } from '../mcp/serve.js';
 import { INSTRUCTIONS, nightcastTools, type RandomnessBackend } from '../mcp/tools.js';
 import type { DeploymentRecord } from '../record.js';
 
@@ -295,5 +296,48 @@ describe('the watchdog', () => {
     expect(w.check()).toBeUndefined();
     const early = { shielded: { get progress(): never { throw new Error('not started'); } }, dust: {} };
     expect(positionsOf(early)).toBe('shielded:?|unshielded:?|dust:?');
+  });
+});
+
+describe('stopping for a restart', () => {
+  const freePort = () =>
+    new Promise<number>((resolve) => {
+      const s = createServer().listen(0, '127.0.0.1', () => {
+        const port = (s.address() as { port: number }).port;
+        s.close(() => resolve(port));
+      });
+    });
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} } as unknown as Parameters<typeof runMcp>[0]['logger'];
+
+  it('cuts a connection that never finishes, then exits regardless if the shutdown hangs (7 Dec 2026)', async () => {
+    const port = await freePort();
+    const exits: number[] = [];
+    let restart: string | undefined;
+    const run = runMcp({
+      backend: simBackend().backend,
+      mode: { kind: 'http', host: '127.0.0.1', port, trustProxy: false, origins: [] },
+      logger: quiet,
+      restartWhen: () => restart,
+      checkEveryMs: 20,
+      stopGraceMs: 150,
+      stopDeadlineMs: 600,
+      exit: (c) => exits.push(c),
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    // A client that starts a request and never finishes it: server.close() alone would wait for it.
+    const half = connect(port, '127.0.0.1');
+    half.on('error', () => undefined);
+    await new Promise((r) => half.once('connect', r));
+    half.write('POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\n{"jsonrpc"');
+    await new Promise((r) => setTimeout(r, 50));
+    restart = 'coins stuck as booked';
+    const t0 = Date.now();
+    expect(await run).toBe(RESTART);
+    expect(Date.now() - t0).toBeLessThan(500); // the half-sent request was cut after the grace
+    expect(exits).toEqual([]);
+    // The caller's wallet shutdown hangs: the deadline exits anyway, with the restart code.
+    await new Promise((r) => setTimeout(r, 700));
+    expect(exits).toEqual([RESTART]);
+    half.destroy();
   });
 });
