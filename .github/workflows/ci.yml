@@ -93,10 +93,12 @@ jobs:
         working-directory: sdk
         run: npx vitest run --reporter=default --reporter=github-actions --reporter=json --outputFile.json=../reports/sdk.json
 
+      # Every deploy test but e2e: the list is deploy's `npm test` (package.json), so a new file there runs here too.
+      # Until 9 Dec 2026 this ran offline.test.ts alone, so the MCP server's tests and ten others never ran in CI.
       - name: Test deploy tooling
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: deploy
-        run: npx vitest run src/test/offline.test.ts --reporter=default --reporter=github-actions --reporter=json --outputFile.json=../reports/deploy.json
+        run: npm test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json=../reports/deploy.json
 
       # What npm would publish (docs/PUBLISHING.md): only dist, README and LICENSE, no secrets or tests.
       - name: Pack the npm packages
