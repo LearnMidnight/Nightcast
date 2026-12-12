@@ -49,18 +49,19 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      # Run under `script` (a pseudo-terminal): compact prints each circuit's k and rows only on a terminal.
       - name: Compile v1 (with proving keys)
         working-directory: contract
         run: |
           set -o pipefail
-          /usr/bin/time -v compact compile src/nightcast.compact src/managed/nightcast 2>&1 | tee ../v1-compile.log
+          script -qec "compact compile src/nightcast.compact src/managed/nightcast" /dev/null | tee ../v1-compile.log
 
       - name: Compile Nightcast PQ and the cost probe (with proving keys)
         working-directory: pq
         run: |
           set -o pipefail
-          /usr/bin/time -v compact compile src/nightcast-pq.compact src/managed/nightcast-pq 2>&1 | tee ../pq-compile.log
-          /usr/bin/time -v compact compile src/pq-probe.compact src/managed/pq-probe 2>&1 | tee ../probe-compile.log
+          script -qec "compact compile src/nightcast-pq.compact src/managed/nightcast-pq" /dev/null | tee ../pq-compile.log
+          script -qec "compact compile src/pq-probe.compact src/managed/pq-probe" /dev/null | tee ../probe-compile.log
 
       - name: Circuit sizes
         if: ${{ !cancelled() }}
@@ -69,7 +70,8 @@ jobs:
             echo "## Circuit sizes (Compact $COMPACT_TOOLCHAIN)"
             for f in v1 pq probe; do
               echo; echo "### $f"; echo '```'
-              grep -E 'circuit|k=|rows' "$f-compile.log" || true
+              # compact draws a progress display on a terminal: keep its circuit lines, without escapes
+          sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r/\n/g' "$f-compile.log" | grep -E 'circuit|k=|rows|Exception|error' | sort -u || true
               echo '```'
             done
             echo; echo "### Proving and verifier keys (bytes)"; echo '```'

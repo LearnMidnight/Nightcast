@@ -30,12 +30,15 @@ export ledger outBytes: Bytes<32>;
 export ledger outField: Field;
 
 witness skField(): Field;
+
+pure circuit sameKey(a: JubjubPoint, b: JubjubPoint): Boolean {
+  return jubjubPointX(a) == jubjubPointX(b) && jubjubPointY(a) == jubjubPointY(b);
+}
 witness skBytes(): Bytes<32>;
 
 export circuit coreEc(): [] {
   const sk = skField();
-  const pk = ecMulGenerator(sk);
-  assert(disclose(jubjubPointX(pk) == jubjubPointX(keyEc) && jubjubPointY(pk) == jubjubPointY(keyEc)), "wrong key");
+  assert(disclose(sameKey(ecMulGenerator(sk), keyEc)), "wrong key");
   outBytes = disclose(persistentHash<EcOutputPreimage>(EcOutputPreimage {
     domain: pad(32, "nightcast:output:v0"),
     gamma: ecMul(point, sk)
