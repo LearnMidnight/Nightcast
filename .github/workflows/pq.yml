@@ -1,0 +1,85 @@
+name: PQ prototype
+
+# Nightcast PQ (pq/): compiles the hash-based contract and the cost probe with
+# proving keys, prints every circuit's size next to v1's, and runs the tests.
+# Runs only when pq/ or this file changes, and never deploys anything.
+
+on:
+  pull_request:
+    paths:
+      - 'pq/**'
+      - '.github/workflows/pq.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The same compiler as the live v1 contract, so the sizes compare like for like.
+  COMPACT_TOOLCHAIN: 0.31.1
+
+jobs:
+  pq:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+
+      - name: Install Compact toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/midnightntwrk/compact/releases/latest/download/compact-installer.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Select compiler ${{ env.COMPACT_TOOLCHAIN }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for try in 1 2 3; do
+            compact update "$COMPACT_TOOLCHAIN" && break
+            [ "$try" = 3 ] && exit 1
+            echo "::warning::compact update failed (try $try of 3): trying again in a minute"
+            sleep 60
+          done
+          compact compile --version
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Compile v1 (with proving keys)
+        working-directory: contract
+        run: |
+          set -o pipefail
+          /usr/bin/time -v compact compile src/nightcast.compact src/managed/nightcast 2>&1 | tee ../v1-compile.log
+
+      - name: Compile Nightcast PQ and the cost probe (with proving keys)
+        working-directory: pq
+        run: |
+          set -o pipefail
+          /usr/bin/time -v compact compile src/nightcast-pq.compact src/managed/nightcast-pq 2>&1 | tee ../pq-compile.log
+          /usr/bin/time -v compact compile src/pq-probe.compact src/managed/pq-probe 2>&1 | tee ../probe-compile.log
+
+      - name: Circuit sizes
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Circuit sizes (Compact $COMPACT_TOOLCHAIN)"
+            for f in v1 pq probe; do
+              echo; echo "### $f"; echo '```'
+              grep -E 'circuit|k=|rows' "$f-compile.log" || true
+              echo '```'
+            done
+            echo; echo "### Proving and verifier keys (bytes)"; echo '```'
+            for d in contract/src/managed/nightcast pq/src/managed/nightcast-pq pq/src/managed/pq-probe; do
+              [ -d "$d/keys" ] && (cd "$d/keys" && ls -l | awk -v d="$d" 'NR>1 {print d"/"$9, $5}')
+            done
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Test Nightcast PQ
+        if: ${{ !cancelled() }}
+        working-directory: pq
+        run: ../node_modules/.bin/vitest run --reporter=default --reporter=github-actions

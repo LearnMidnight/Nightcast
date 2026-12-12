@@ -1,0 +1,55 @@
+// Nightcast PQ cost probe (measurement only, never deployed).
+//
+// Each circuit does only the VRF part of `fulfil`: check the secret against
+// the stored key, then compute the output. Compiling it with proving keys
+// prints each circuit's size (k and rows), which is what the comparison in
+// docs/PQ.md is built from.
+//
+//   coreEc        v1's construction: Jubjub key G*sk, output SHA-256(H*sk)
+//   coreSha       Nightcast PQ: SHA-256 key and SHA-256 output (3 blocks)
+//   corePoseidon  the same shape with Poseidon (transientHash), to show what
+//                 SHA-256 costs. Not usable for Nightcast: Poseidon is tied to
+//                 today's field and "not guaranteed to persist between
+//                 upgrades", so a key or output made with it would change
+//                 under Nightstream.
+
+pragma language_version >= 0.22 && < 0.24;
+
+import CompactStandardLibrary;
+
+struct KeyPreimage { domain: Bytes<16>; secret: Bytes<32>; }
+struct OutputPreimage { domain: Bytes<16>; secret: Bytes<32>; alpha: Bytes<32>; }
+struct EcOutputPreimage { domain: Bytes<32>; gamma: JubjubPoint; }
+
+export ledger alpha: Bytes<32>;
+export ledger point: JubjubPoint;
+export ledger keyEc: JubjubPoint;
+export ledger keySha: Bytes<32>;
+export ledger keyPoseidon: Field;
+export ledger outBytes: Bytes<32>;
+export ledger outField: Field;
+
+witness skField(): Field;
+witness skBytes(): Bytes<32>;
+
+export circuit coreEc(): [] {
+  const sk = skField();
+  const pk = ecMulGenerator(sk);
+  assert(disclose(jubjubPointX(pk) == jubjubPointX(keyEc) && jubjubPointY(pk) == jubjubPointY(keyEc)), "wrong key");
+  outBytes = disclose(persistentHash<EcOutputPreimage>(EcOutputPreimage {
+    domain: pad(32, "nightcast:output:v0"),
+    gamma: ecMul(point, sk)
+  }));
+}
+
+export circuit coreSha(): [] {
+  const sk = skBytes();
+  assert(disclose(persistentHash<KeyPreimage>(KeyPreimage { domain: pad(16, "ncpq:key:v0"), secret: sk }) == keySha), "wrong key");
+  outBytes = disclose(persistentHash<OutputPreimage>(OutputPreimage { domain: pad(16, "ncpq:out:v0"), secret: sk, alpha: alpha }));
+}
+
+export circuit corePoseidon(): [] {
+  const sk = skBytes();
+  assert(disclose(transientHash<KeyPreimage>(KeyPreimage { domain: pad(16, "ncpq:key:v0"), secret: sk }) == keyPoseidon), "wrong key");
+  outField = disclose(transientHash<OutputPreimage>(OutputPreimage { domain: pad(16, "ncpq:out:v0"), secret: sk, alpha: alpha }));
+}

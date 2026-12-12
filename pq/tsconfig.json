@@ -1,0 +1,5 @@
+{
+  "extends": "../contract/tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "noEmit": true, "allowImportingTsExtensions": true },
+  "include": ["src/**/*.ts", "scripts/**/*.ts"]
+}

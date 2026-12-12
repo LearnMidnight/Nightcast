@@ -1,0 +1,35 @@
+{
+  "construction": "key = SHA-256(pad16(\"ncpq:key:v0\") || sk); output = SHA-256(pad16(\"ncpq:out:v0\") || sk || alpha)",
+  "vectors": [
+    {
+      "sk": "0000000000000000000000000000000000000000000000000000000000000000",
+      "alpha": "0000000000000000000000000000000000000000000000000000000000000000",
+      "key": "92ad4d775cbbe7dd882677ec2844d4c3e008090e4c778e072d1729beff2fda9c",
+      "output": "9ba6294d42a05228150a49ce7b8668a2b6163f3d71915db6ab751c57c7f4b7ad"
+    },
+    {
+      "sk": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "alpha": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "key": "4412a64a192250aa83394b38f811fc173e99a2a5226273d867a67133ddc34064",
+      "output": "cf3f84e2675bb8765145041bb74cadfc0a962d4163703fa9faec973754039f95"
+    },
+    {
+      "sk": "ff9848e0638e0c8e5a61b3532953e9d86a39570b30532a28c9b72ae74787668b",
+      "alpha": "c72f81afc00a5575a54a87dbdcdb5e85c2b3e6e800b722e88ce8878229bea47b",
+      "key": "b80964e0d91d0797fd25d9f08b03b7eb39f174e1126d31771062441f4f248dea",
+      "output": "81bde3ae769e247d7bd705a1d5905aca0c52773474540cd6cf3530a4a9154538"
+    },
+    {
+      "sk": "ff9848e0638e0c8e5a61b3532953e9d86a39570b30532a28c9b72ae74787668b",
+      "alpha": "f7a200d774b32df27078b9a4846ce57b4ecf8e9a2072666b65ce6f6a4de220cf",
+      "key": "b80964e0d91d0797fd25d9f08b03b7eb39f174e1126d31771062441f4f248dea",
+      "output": "c4aa40075a2c266057129fc60acacfedb290aa55feb81ca01e94542ddfd44bd2"
+    },
+    {
+      "sk": "76a4c06807291f1098c1b0455fd12f74895ab0c90547a23d0e03df7c06387182",
+      "alpha": "c72f81afc00a5575a54a87dbdcdb5e85c2b3e6e800b722e88ce8878229bea47b",
+      "key": "e2184a5a5ff2b613eac128d44949c9fce5a952869115f7e943e2d9eb35976554",
+      "output": "0e797b977fa547a9517d94bf7249c5a7388528a91ad3ff0da5d8c5be967b3197"
+    }
+  ]
+}
