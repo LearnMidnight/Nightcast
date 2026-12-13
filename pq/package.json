@@ -1,0 +1,15 @@
+{
+  "name": "@nightcast/pq",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Nightcast PQ: an experimental hash-based single-oracle VRF for Midnight, shaped for Midnight's post-quantum proving system. Research prototype: not deployed, not audited.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "compact": "compact compile src/nightcast-pq.compact src/managed/nightcast-pq && compact compile src/pq-probe.compact src/managed/pq-probe",
+    "compact:fast": "compact compile --skip-zk src/nightcast-pq.compact src/managed/nightcast-pq",
+    "test": "../node_modules/.bin/vitest run",
+    "vectors": "node scripts/vectors.ts > test-vectors.json"
+  },
+  "comment": "Not a workspace on purpose: it uses the root's node_modules (compact-runtime 0.16.0, vitest), so adding it changes nothing in the lockfile or the published packages."
+}
