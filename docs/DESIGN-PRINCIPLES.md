@@ -73,7 +73,7 @@ These principles decide trade-offs. When a change conflicts with one, the princi
   - **Track record builds up on chain.** From what every group's history already shows, such as missed or late answers.
   - **Each app sets its own weighting.** How much an app weighs bond against history is the app's choice, not hard-coded in Nightcast, so the contracts stay locked while apps can change their minds.
   - **Numbers wait for data.** The bond floor and suggested weightings will be set from real results on Preview.
-- **Still to specify.** When a group counts as full, how a split is triggered and checked on chain, and how a consumer finds and compares groups. [THRESHOLD.md](THRESHOLD.md) describes one network today; splitting is the design direction, not yet built.
+- **Still to specify.** When a group counts as full, how a split is triggered and checked on chain, and how a consumer finds and compares groups. [THRESHOLD.md](THRESHOLD.md) describes one network today; splitting is the design direction, not yet built. The design so far, with its open questions: [GROUPS.md](GROUPS.md).
 
 ## Roadmap to one Nightcast
 
