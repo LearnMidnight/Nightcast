@@ -125,7 +125,26 @@ Risks:
 
 Run in memory with `bash network/threshold/check/run-shielded.sh` (Compact 0.36.x, `npm ci` at the top, then `npm install` in `network/`). The in-memory runtime records shielded effects but doesn't run Zswap, so it checks the rules and the bookkeeping. The Preview run has to show the coins really move and measure proof sizes, times and fees. One thing to watch there: `claim` sends to `ownPublicKey()`, which puts the claimer's coin public key in the transcript.
 
-Status, 13 Dec 2026: compiles on Compact 0.36.1 (`SKIP_ZK=1 bash network/threshold/check/run-shielded.sh`) and passes 11 in-memory checks. The checks also confirm what each call records: `pay` receives one coin and spends nothing; a second `pay` spends the pot and the new fee and makes one merged coin; `claim` spends the pot once and makes two coins (the payout and the change), or one when it empties the pot. Proving keys and circuit sizes are not measured yet (the build that ran couldn't fetch Midnight's parameters file); the full `run-shielded.sh` with keys measures them. Nothing has run on Preview.
+Status, 13 Dec 2026: compiles on Compact 0.36.1 (`SKIP_ZK=1 bash network/threshold/check/run-shielded.sh`) and passes 11 in-memory checks. The checks also confirm what each call records: `pay` receives one coin and spends nothing; a second `pay` spends the pot and the new fee and makes one merged coin; `claim` spends the pot once and makes two coins (the payout and the change), or one when it empties the pot. Proving keys and circuit sizes are not measured yet (the build that ran couldn't fetch Midnight's parameters file); the full `run-shielded.sh` with keys measures them. Nothing has run on Preview yet; the script below is ready for that run.
+
+### Running it on Preview
+
+`network/threshold/ops/shielded-probe.mjs` runs the probe on Preview from a wallet you give it: it deploys a fresh probe, mints its test token to the wallet, pays the fee twice and claims it back in two parts, and checks the pot, what is owed and the wallet's test-token balance after each step. It spends only Preview DUST for six transactions; the test token is the probe's own. It doesn't touch the threshold contract (it only reads it, as every ops script does when it opens the wallet). The probe is deployed with midnight-js's default maintenance key, unlike Nightcast's locked deploys, since it is a throwaway.
+
+On the Preview server, with the operators' wallet free (or with a separate Preview wallet that holds tNIGHT and DUST):
+
+```
+cd <your Nightcast checkout>
+git fetch origin shielded-payments-design && git checkout shielded-payments-design
+npm ci && npm run build            # if the packages aren't built in this checkout yet
+(cd network && npm install)
+bash network/threshold/check/run-shielded.sh    # compiles with proving keys and runs the in-memory checks
+NIGHTCAST_TNET_RECORD=<the Preview record, e.g. $DATA/preview-stage14.json> NIGHTCAST_DUST_LARGEST_FIRST=1 \
+  node network/threshold/ops/shielded-probe.mjs --network preview \
+  --wallet <the Preview wallet file> --dir <a new folder> --proof-server-port <your proof server's port>
+```
+
+Take the same wallet lock the operator scripts use (`vm/pnet.sh` uses a flock on `$DATA/.wallet.lock`) if you run it with the operators' wallet, and set `NIGHTCAST_PROOF_LOCK` as they do so proofs take turns. If it stops, run the same command again: it goes on from `<dir>/shielded-probe.json`. The findings land in `<dir>/shielded-probe-results.json`: whether fees merged into one coin, whether a part claim kept the change, whether the last claim emptied the pot, whether the wallet got its payouts, and each step's transaction and time. If it waits on "the minted test token in the wallet" and gives up, that is a finding too: the wallet doesn't pick up coins a contract sends to its key, and the payout design in section 3 needs another way to deliver them.
 
 ## Sources
 
