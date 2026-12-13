@@ -7,6 +7,8 @@ review like everything else in the threshold network ([#15](https://github.com/L
 - Contract: [`network/threshold/src/pq-threshold-a.compact`](../network/threshold/src/pq-threshold-a.compact) (Compact 0.36, ledger 9).
 - Check: [`network/threshold/check/pq-a-check.mjs`](../network/threshold/check/pq-a-check.mjs), run by
   `bash network/threshold/check/run-pq-a.sh` (it compiles with keys and prints the circuit sizes). CI: `pq-threshold.yml`.
+- See also [option A2](PQ-THRESHOLD-A2.md): the same hash-only approach with one subkey per pair of
+  members, so a silent member is never rebuilt or exposed.
 
 ## How it works
 
