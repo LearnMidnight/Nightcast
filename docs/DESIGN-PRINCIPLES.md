@@ -11,7 +11,9 @@ These principles decide trade-offs. When a change conflicts with one, the princi
 - **To fix it, redeploy it.** A bug, a better parameter or a new feature means a new deployment. Operators and consumers move to it by their own choice; the old contract keeps doing exactly what it always did. `recommend` can record a successor that the committees name, but it moves nobody.
 - **Anyone can check it.** `./nightcast verify` confirms on chain that the authority can sign nothing and that the verifier keys match the published build.
 
-**Open trade-off.** Midnight's guidance on updatability says a contract meant to be immutable should give up its authority, and that one holding long-term state that can't practically migrate needs a maintained authority. It also warns that a change to Midnight's proof system can leave a deployed circuit unable to prove or verify. Nightcast's answer so far is to stay immutable and plan migration instead: keep long-lived state small (bonds and unclaimed earnings that their owners can withdraw), and ship each deployment ready to be replaced. Whether that holds through a proof-system change, for example the move to a post-quantum proof system, is not yet decided. Any change to this principle would be made here first.
+**Decided: no maintenance keys at all, ever.** Every parameter and every circuit is hard-coded at deployment. A bug, a better parameter, a new feature or a change to Midnight's proof system is handled the same way: a new deployment, and operators and consumers move to it.
+
+**Known risk, accepted.** Midnight's guidance on updatability recommends keeping a maintenance authority for contracts whose state can't practically migrate, and warns that a change to the proof system can leave a deployed circuit unable to prove or verify. Nightcast accepts that risk rather than keep any key over its contracts. To make redeploying cheap, it keeps long-lived state small (bonds and unclaimed earnings their owners can withdraw at any time) and ships every deployment ready to be replaced. If a proof-system change stops a deployment, it stops; its replacement is deployed locked like the rest.
 
 ## 2. It runs itself
 
