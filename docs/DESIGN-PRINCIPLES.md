@@ -44,7 +44,7 @@ These principles decide trade-offs. When a change conflicts with one, the princi
 ## 4. Private or public, by the draw's choice
 
 - **Public draws** publish everything needed to check them.
-- **Private draws** keep the result readable only to those holding the draw's salt, while staying checkable against the public Nightcast value.
+- **Private draws** keep the result readable only to those holding the draw's salt, while staying checkable against the public Nightcast value ([PRIVATE-DRAWS.md](PRIVATE-DRAWS.md), in the SDK).
 - **Payments can be public or shielded.** Fees in unshielded NIGHT stay; an optional shielded path hides which wallet paid. Bonds stay public, because operators are public.
 - **Say exactly what is hidden.** Every privacy feature documents what stays public (amounts, timing, the value itself where it is public).
 
