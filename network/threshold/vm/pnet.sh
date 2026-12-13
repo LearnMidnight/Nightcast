@@ -8,7 +8,9 @@
 # The contract is the one deployed into $DATA/preview-stage14.json (stage 14: requestFor and valueFor),
 # from $DATA's house keys and pool list (made by keys.mjs) and the Preview wallet ($OPW).
 #
-#   bash pnet.sh proof-start          start the Preview proof server (a container that removes itself when stopped)
+#   bash pnet.sh proof-start          start the Preview proof server (PROOF_MEMORY, 9g by default: Starfall v3's
+#                                     computeNumbers needs about 7 GB). It restarts by itself, and if the machine runs
+#                                     short of memory it is the first process killed, never anything of the Preprod side
 #   bash pnet.sh proof-stop           stop it
 #   bash pnet.sh keys                 add 5 independent operator keys to $DATA (the house's and the pools' are kept)
 #   bash pnet.sh status               what the chain shows of the contract (no wallet)
@@ -45,10 +47,16 @@ ops_running() { pgrep -f "ops[.]mjs do --wallet $OPW" >/dev/null; }
 
 case "${1:-}" in
   proof-start)
-    if [ "$(docker inspect -f '{{.State.Running}}' "$PROOF" 2>/dev/null || echo false)" = true ]; then say "The Preview proof server is running already"; else
+    state="$(docker inspect -f '{{.State.Running}}' "$PROOF" 2>/dev/null || echo none)"
+    if [ "$state" = true ]; then say "The Preview proof server is running already"
+    elif [ "$state" = false ]; then docker start "$PROOF" >/dev/null; say "The Preview proof server started again"
+    else
       image="$(grep -o 'midnightntwrk/proof-server:[0-9][0-9.]*' deploy/docker/proof-server.yml | head -1)"
-      docker run -d --rm --name "$PROOF" -p "127.0.0.1:$PORT:6300" -v nightcast-zk-params:/params -e MIDNIGHT_PP=/params \
-        --memory 6g --memory-swap 6g --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
+      # Not --rm: it restarts by itself (and after a reboot), and `docker inspect` shows why it stopped.
+      # --oom-score-adj 1000: if the machine runs out of memory, this is the process the kernel kills.
+      docker run -d --name "$PROOF" --restart unless-stopped --oom-score-adj 1000 -p "127.0.0.1:$PORT:6300" \
+        -v nightcast-zk-params:/params -e MIDNIGHT_PP=/params --memory "${PROOF_MEMORY:-9g}" --memory-swap "${PROOF_MEMORY:-9g}" \
+        --log-driver json-file --log-opt max-size=20m --log-opt max-file=2 \
         "$image" midnight-proof-server --verbose >/dev/null
     fi
     for _ in $(seq 1 30); do curl -sf "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 3; done
@@ -58,7 +66,7 @@ case "${1:-}" in
     ;;
   proof-stop)
     docker stop "$PROOF" >/dev/null 2>&1 || true
-    say "Preview proof server stopped"
+    say "Preview proof server stopped (it stays stopped, after a reboot too, until proof-start)"
     ;;
   keys)
     node network/threshold/ops/keys.mjs operators --dir "$DATA" --count 5
