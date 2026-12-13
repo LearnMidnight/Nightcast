@@ -101,8 +101,35 @@ Suppose up to t − 1 = 2 members are dishonest; call them A.
 | Growth with n | Linear | C(n, t − 1): fine to about 7, too many past that |
 | Who could predict values | Any 3 members together | The same |
 
-Circuit sizes (k and rows) for both are printed by CI on each run: see the PR's checks. The
-measured numbers are in the PR description.
+### Circuit sizes
+
+Measured by CI (`pq-threshold.yml`, Compact 0.36.1, both compiled with proving keys in the same run,
+13 Dec 2026). Compact 0.36 doesn't print k and rows in the CI log, so this compares prover key
+sizes. Each doubling of a prover key is one step up in k, which roughly doubles proving time and memory.
+
+| Call | Option A prover key | Option A2 prover key | Runs |
+|---|---|---|---|
+| `answer` (one output) | 45.1 MB | 22.6 MB (one step smaller) | per output |
+| `answerSix` (six outputs) | n/a | 90.2 MB | per member per request |
+| `finalise` | 90.2 MB | 22.6 MB (two steps smaller) | per request |
+| `request` | 11.3 MB | 11.3 MB | per request |
+| `deal` | 90.2 MB | 90.2 MB | once per member per epoch |
+| `seal` | n/a | 45.1 MB | once per subkey per epoch |
+| `complain`, `revealShare` / `revealPart` | 11.3 MB | 11.3 MB | only on a dispute |
+| `markMissing`, `recover` | 11.3 MB | not needed | per silent member |
+| `fillIn` | 22.6 MB | not needed | per silent member per request |
+
+What a request costs, counting a k step as double the proving work (units of the 11.3 MB size):
+
+- **Option A, everyone answers:** 5 answers at 4 + `finalise` at 8 = 28, in 6 proofs.
+- **Option A2, subkey by subkey:** 10 answers at 2 + `finalise` at 2 = 22, in 11 proofs.
+- **Option A2, three members with `answerSix`:** 3 at 8 + `finalise` at 2 = 26, in 4 proofs.
+- **A silent member** costs option A `markMissing`, 3 share reveals and `recover` once, then a
+  `fillIn` (2) on every request, and its key is public. It costs option A2 nothing.
+
+Part of A2's saving on `answer` and `finalise` is not the design: it keeps outputs under the
+request's number instead of hashing an output key, so it does one SHA-256 fewer per output read or
+written. Option A could take the same change.
 
 For 4 of 7 (the threshold network's largest committee) there would be C(7, 3) = 35 subkeys and 20
 per member, so a member's answers would be split across a few proofs, and `finalise` would hash
