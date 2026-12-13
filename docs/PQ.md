@@ -106,4 +106,4 @@ What stays quantum-exposed outside Nightcast until Midnight replaces it: wallet 
 - Run a Preprod deployment for real proof times and fees (not done here: a deployment is a separate decision).
 - An oracle service mode for 32-byte secrets in `@nightcast/sdk`, and `./nightcast` commands for the PQ contract.
 - A `sha512` key variant once the repository moves to toolchain 0.35 or later, with its cost measured.
-- A first prototype of threshold option A.
+- A first prototype of threshold option A: started, see [PQ-THRESHOLD-A.md](PQ-THRESHOLD-A.md).

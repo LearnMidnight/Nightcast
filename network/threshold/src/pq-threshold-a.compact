@@ -1,0 +1,271 @@
+// Nightcast PQ threshold, option A (prototype only, not part of any Nightcast deployment).
+// Design: docs/PQ.md, section 4, option A, and docs/PQ-THRESHOLD-A.md.
+//
+// A threshold network built only from SHA-256, so nothing in it rests on a discrete logarithm:
+//   - Each of the committee's n = 5 members has its own key secret sk_i (a field element) and a
+//     public key key_i = SHA-256(domain, sk_i), fixed when it deals.
+//   - A request's value is SHA-256(id, y_1, ..., y_5) with y_i = SHA-256(domain, sk_i, id): every
+//     member's output, always all of them. Every y_i is fixed by a committed key, so the value is
+//     fixed the moment the request is made, whoever answers and whenever.
+//   - Each member's sk_i is Shamir-shared, threshold t = 3, to the other members when it deals: it
+//     proves in the dealing circuit that the five commitments it posts are SHA-256 commitments to
+//     f(1..5) of a degree-2 polynomial with f(0) = sk_i (its key's secret). The shares themselves go
+//     to the holders off chain, encrypted with a post-quantum KEM (ML-KEM) in the operator software:
+//     proving that encryption in a circuit is what this design avoids. A holder whose share doesn't
+//     match its commitment complains; the dealer must then reveal that share on chain, or it is left
+//     out of the committee for the epoch.
+//   - A member that doesn't answer a request by its deadline is marked missing. Its share holders
+//     reveal their shares on chain; from any 3 of them anyone rebuilds sk_i (Lagrange interpolation
+//     off chain), and the contract checks it against key_i. From then on anyone fills in that
+//     member's output for every request of the epoch, so a silent member can delay a value but
+//     never change or stop it. (In a full network the member is also fined, as the threshold network
+//     fines a missed answer; this prototype has no bonds.)
+//
+// What it gives up against today's network (elliptic-curve shares that combine): every active
+// member's output is needed, so a value waits for each silent member's recovery; and a member
+// recovered once has its key public for the rest of the epoch (keys are per epoch, as they are
+// today). As today, any t = 3 members together could rebuild every key and predict values.
+//
+// One epoch, one fixed committee, no fees or bonds: enough to test the cryptography and the flow.
+// No admin key: nothing can be changed after deployment.
+
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// A member's secret, behind its member id. Only the id is ever shown.
+witness memberSecret(): Bytes<32>;
+// The dealer's polynomial: [sk_i, a_1, a_2], f(x) = sk_i + a_1 x + a_2 x^2.
+witness polynomial(): Vector<3, Field>;
+// A member's key secret sk_i, when it answers.
+witness keySecret(): Field;
+
+export struct Request {
+  deadline: Uint<64>;
+  done: Boolean;
+  value: Bytes<32>;
+}
+
+// The committee: member ids 1..5, fixed at deployment.
+export ledger members: Map<Uint<8>, Bytes<32>>;
+// The epoch's times (block time, seconds): deal before dealUntil; holders complain before
+// complainUntil; dealers answer complaints before settleUntil; requests from settleUntil on.
+export sealed ledger dealUntil: Uint<64>;
+export sealed ledger complainUntil: Uint<64>;
+export sealed ledger settleUntil: Uint<64>;
+// How long members have to answer a request, and how far a requester's "now" may be from the block's time.
+export sealed ledger answerSecs: Uint<64>;
+export sealed ledger slack: Uint<64>;
+
+// Member i's public key, once it has dealt.
+export ledger keys: Map<Uint<8>, Bytes<32>>;
+// Dealer i's commitment to holder j's share, at cell(i, j).
+export ledger commits: Map<Field, Bytes<32>>;
+// Open complaints: holder j says dealer i's share doesn't match its commitment.
+export ledger complaints: Map<Field, Boolean>;
+// Shares revealed on chain, at cell(i, j).
+export ledger revealed: Map<Field, Field>;
+// Members that missed an answer deadline, and the key secrets rebuilt for them.
+export ledger missing: Map<Uint<8>, Boolean>;
+export ledger exposed: Map<Uint<8>, Field>;
+export ledger requests: Map<Bytes<32>, Request>;
+// Member i's output for request id, at outKey(id, i).
+export ledger outputs: Map<Bytes<32>, Bytes<32>>;
+export ledger requestCount: Counter;
+
+constructor(ids: Vector<5, Bytes<32>>, start: Uint<64>, dealSecs: Uint<64>, complainSecs: Uint<64>, answer: Uint<64>, slackSecs: Uint<64>) {
+  for (const k of 0..5) {
+    members.insert((k + 1) as Uint<8>, disclose(ids[k]));
+  }
+  dealUntil = disclose((start + dealSecs) as Uint<64>);
+  complainUntil = disclose((start + dealSecs + complainSecs) as Uint<64>);
+  settleUntil = disclose((start + dealSecs + 2 * complainSecs) as Uint<64>);
+  answerSecs = disclose(answer);
+  slack = disclose(slackSecs);
+}
+
+// ------------------------------------------------------------------ the functions
+
+export pure circuit memberIdOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast-pq-t:member:v0"), secret]);
+}
+
+export pure circuit keyOf(sk: Field): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field]>([pad(32, "nightcast-pq-t:key:v0"), sk]);
+}
+
+export pure circuit shareCommitOf(i: Uint<8>, j: Uint<8>, s: Field): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Field, Field]>([pad(32, "nightcast-pq-t:share:v0"), i as Field, j as Field, s]);
+}
+
+export pure circuit outputOf(sk: Field, id: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Bytes<32>]>([pad(32, "nightcast-pq-t:output:v0"), sk, id]);
+}
+
+export pure circuit valueOf(id: Bytes<32>, ys: Vector<5, Bytes<32>>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Vector<5, Bytes<32>>]>([pad(32, "nightcast-pq-t:value:v0"), id, ys]);
+}
+
+export pure circuit idOf(number: Uint<64>, tag: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Bytes<32>]>([pad(32, "nightcast-pq-t:id:v0"), number as Field, tag]);
+}
+
+export pure circuit shareAt(a: Vector<3, Field>, x: Field): Field {
+  return a[0] + a[1] * x + a[2] * x * x;
+}
+
+pure circuit cell(i: Uint<8>, j: Uint<8>): Field {
+  return (i as Field) * 8 + (j as Field);
+}
+
+pure circuit outKey(id: Bytes<32>, i: Uint<8>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Field]>([pad(32, "nightcast-pq-t:out-key:v0"), id, i as Field]);
+}
+
+circuit assertMember(i: Uint<8>): [] {
+  assert(i >= 1 && i <= 5, "no such member");
+  assert(disclose(memberIdOf(memberSecret()) == members.lookup(i)), "not this member");
+}
+
+// Whether member i takes part in this epoch: it dealt, and no complaint against it is left open
+// (a complaint left open past settleUntil leaves it out). Fixed from settleUntil on, since nothing
+// can deal, complain or answer a complaint after it, so every request of the epoch sees the same committee.
+circuit active(i: Uint<8>): Boolean {
+  return keys.member(i) &&
+    !complaints.member(cell(i, 1)) && !complaints.member(cell(i, 2)) && !complaints.member(cell(i, 3)) &&
+    !complaints.member(cell(i, 4)) && !complaints.member(cell(i, 5));
+}
+
+// Member i's slot in request id's value: its output, or zero for a member left out.
+circuit slot(id: Bytes<32>, i: Uint<8>): Bytes<32> {
+  if (active(i)) {
+    assert(outputs.member(outKey(id, i)), "not every active member's output is in yet");
+    return outputs.lookup(outKey(id, i));
+  } else {
+    return default<Bytes<32>>;
+  }
+}
+
+// ------------------------------------------------------------------ dealing
+
+// Member i deals: posts its key and the commitments to its five shares, proving they come from one
+// polynomial of degree 2 whose value at 0 is its key's secret. The shares go to the holders off
+// chain (encrypted with ML-KEM in the operator software).
+export circuit deal(i: Uint<8>): [] {
+  const ii = disclose(i);
+  assertMember(ii);
+  assert(blockTimeLt(dealUntil), "the time for dealing is over");
+  assert(!keys.member(ii), "this member has dealt");
+  const a = polynomial();
+  keys.insert(ii, disclose(keyOf(a[0])));
+  for (const k of 0..5) {
+    const j = (k + 1) as Uint<8>;
+    commits.insert(cell(ii, j), disclose(shareCommitOf(ii, j, shareAt(a, j as Field))));
+  }
+}
+
+// Holder j says the share it got from dealer i doesn't match i's commitment.
+export circuit complain(i: Uint<8>, j: Uint<8>): [] {
+  const ii = disclose(i);
+  const jj = disclose(j);
+  assertMember(jj);
+  assert(ii != jj, "a member doesn't complain about itself");
+  assert(keys.member(ii), "that member hasn't dealt");
+  assert(blockTimeGte(dealUntil) && blockTimeLt(complainUntil), "this isn't the time for complaints");
+  complaints.insert(cell(ii, jj), true);
+}
+
+// A share on chain, checked against its commitment. Anyone may post it (it is the share's value that
+// counts): while a complaint about it is open (the dealer answering, before settleUntil), or once its
+// dealer is missing (the holder helping to rebuild the dealer's key).
+export circuit revealShare(i: Uint<8>, j: Uint<8>, s: Field): [] {
+  const ii = disclose(i);
+  const jj = disclose(j);
+  const ss = disclose(s);
+  const c = cell(ii, jj);
+  assert(commits.member(c), "no such share");
+  assert(shareCommitOf(ii, jj, ss) == commits.lookup(c), "that isn't the committed share");
+  const answering = complaints.member(c) && blockTimeLt(settleUntil);
+  assert(answering || missing.member(ii), "that share isn't asked for");
+  if (answering) {
+    complaints.remove(c);
+  }
+  revealed.insert(c, ss);
+}
+
+// ------------------------------------------------------------------ requests
+
+// A request: its value is fixed now (every output is fixed by a committed key), and members
+// answer before now + answerSecs. `now` is the caller's clock, within the slack of the block's time.
+export circuit request(tag: Bytes<32>, now: Uint<64>): Bytes<32> {
+  const at = disclose(now);
+  assert(at >= slack && blockTimeGte(at - slack) && blockTimeLt((at + slack) as Uint<64>), "that isn't the time now");
+  assert(blockTimeGte(settleUntil), "the committee isn't settled yet");
+  const id = idOf(requestCount.read(), disclose(tag));
+  requestCount.increment(1);
+  requests.insert(id, Request { deadline: (at + answerSecs) as Uint<64>, done: false, value: default<Bytes<32>> });
+  return id;
+}
+
+// Member i answers request id with its output, proving it from its key.
+export circuit answer(id: Bytes<32>, i: Uint<8>): [] {
+  const rid = disclose(id);
+  const ii = disclose(i);
+  assertMember(ii);
+  assert(requests.member(rid), "no such request");
+  assert(active(ii), "this member isn't in the committee");
+  assert(!outputs.member(outKey(rid, ii)), "already answered");
+  const sk = keySecret();
+  assert(disclose(keyOf(sk) == keys.lookup(ii)), "not this member's key");
+  outputs.insert(outKey(rid, ii), disclose(outputOf(sk, rid)));
+}
+
+// Anyone: member i didn't answer request id by its deadline.
+export circuit markMissing(id: Bytes<32>, i: Uint<8>): [] {
+  const rid = disclose(id);
+  const ii = disclose(i);
+  assert(requests.member(rid), "no such request");
+  assert(active(ii), "this member isn't in the committee");
+  assert(blockTimeGte(requests.lookup(rid).deadline), "the answering time isn't over");
+  assert(!outputs.member(outKey(rid, ii)), "that member answered");
+  missing.insert(ii, true);
+}
+
+// Anyone: member i's key secret, rebuilt from 3 revealed shares, checked against its key.
+export circuit recover(i: Uint<8>, sk: Field): [] {
+  const ii = disclose(i);
+  const s = disclose(sk);
+  assert(missing.member(ii), "that member isn't missing");
+  assert(keyOf(s) == keys.lookup(ii), "that isn't this member's key secret");
+  exposed.insert(ii, s);
+}
+
+// Anyone: a recovered member's output for request id.
+export circuit fillIn(id: Bytes<32>, i: Uint<8>): [] {
+  const rid = disclose(id);
+  const ii = disclose(i);
+  assert(requests.member(rid), "no such request");
+  assert(exposed.member(ii), "that member's key hasn't been recovered");
+  assert(!outputs.member(outKey(rid, ii)), "already answered");
+  outputs.insert(outKey(rid, ii), outputOf(exposed.lookup(ii), rid));
+}
+
+// Anyone: once every active member's output is in, the value.
+export circuit finalise(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "no such request");
+  const r = requests.lookup(rid);
+  assert(!r.done, "already finalised");
+  const v = valueOf(rid, [slot(rid, 1), slot(rid, 2), slot(rid, 3), slot(rid, 4), slot(rid, 5)]);
+  requests.insert(rid, Request { ...r, done: true, value: v });
+  return v;
+}
+
+// A finalised request's value.
+export circuit valueFor(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "no such request");
+  const r = requests.lookup(rid);
+  assert(r.done, "that request has no value yet");
+  return r.value;
+}
