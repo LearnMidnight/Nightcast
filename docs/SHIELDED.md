@@ -55,6 +55,12 @@ Do it on the threshold network first, because that is where decentralisation is 
 
 The SDK and `deploy/` already run a `ShieldedWallet` beside the unshielded and DUST parts, so the client work is coin selection for the request and calling the claim circuits.
 
+**No admin key.** Like the rest of the threshold network ("no admin key, and nothing in it can be changed after deployment", THRESHOLD.md), the shielded path adds only sealed deploy-time parameters and is deployed locked. A different token or fee means a new deployment. Nothing in it needs an owner: every payout is pulled by whoever is owed it, proved by a secret.
+
+**Keepers.** Keepers are paid only through the finalise bounty and the settle tip (OPERATE.md). For shielded requests those become claimable credits under the keeper's claim key, collected with the same `claimShielded`, so the network still pays its operators and keepers from fees alone.
+
+**Limits from the existing docs that the new circuits must respect:** at most 1,024 nodes in a transaction on Preprod (a void `settle` is at 317), deploy transactions held to 0.55 of a block, so each added circuit means another maintenance update before locking (THRESHOLD.md, deploy.mjs). `threshold-net` is at 20 circuits on the Preview build.
+
 ## 4. Which shielded token
 
 Nightcast can't choose for operators; they must want to be paid in it. Options:
@@ -88,7 +94,9 @@ This needs no change to any Nightcast contract, works with unshielded or shielde
 
 The payment path is independent of the VRF construction, so it ports to `nightcast-pq.compact` and to a future PQ threshold contract unchanged. One caveat for the "post-quantum" label: Zswap's shielded coins (commitments, nullifiers, the proofs that spend them) rest on Midnight's current curve-based cryptography, so shielded payments inherit Midnight's privacy assumptions, not a post-quantum one, until Midnight's own stack changes. The PQ work makes the *randomness* ready for Nightstream; payments follow whatever Midnight ships.
 
-Suggested order: (1) salted private draws in the SDK, (2) a shielded payment probe contract on Preview, (3) the shielded path on `threshold-net`, (4) carry both into the PQ threshold contract when it exists.
+BATCH.md already has per-entry salts in the v1 SDK (`PUBLIC_SALT` for public numbers), so the salted private draw extends a pattern that exists rather than adding a new one.
+
+Suggested order: (1) salted private draws in the SDK, (2) a shielded payment probe contract on Preview (section 9), (3) the shielded path on `threshold-net`, (4) carry both into the PQ threshold contract when it exists.
 
 ## 8. Effort (rough) and risks
 
@@ -106,6 +114,18 @@ Risks:
 - **Privacy is easy to overstate.** Timing, the tag and the public pot can still link requests. Document exactly what is hidden (section 2, limit 2).
 - **Token risk.** A wrapper or third-party token adds a dependency and its own trust.
 - Testnets only, unaudited, as with the rest of Nightcast.
+
+## 9. The probe
+
+`network/threshold/src/shielded-probe.compact` tests questions 1 to 3 in section 2 in isolation, with no admin key:
+
+- `mintTest(amount)` mints the probe's own shielded test token to the caller (test only, so a tester on Preview has something to pay with).
+- `pay(coin, payee)` takes exactly the fee in that token with `receiveShielded`, merges it into one pot coin and credits a claim key.
+- `claim(amount)` proves the secret behind a claim key and pulls the amount to the caller's own coin key with `sendShielded`, writing change back.
+
+Run in memory with `bash network/threshold/check/run-shielded.sh` (Compact 0.36.x, `npm ci` at the top, then `npm install` in `network/`). The in-memory runtime records shielded effects but doesn't run Zswap, so it checks the rules and the bookkeeping. The Preview run has to show the coins really move and measure proof sizes, times and fees. One thing to watch there: `claim` sends to `ownPublicKey()`, which puts the claimer's coin public key in the transcript.
+
+Status: written, not yet compiled. Compiling needs the Compact toolchain and the repository's dependencies installed.
 
 ## Sources
 

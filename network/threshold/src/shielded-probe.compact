@@ -1,0 +1,89 @@
+// Nightcast shielded-payment probe (feasibility only, not part of any Nightcast deployment).
+// Design: docs/SHIELDED.md. Questions it answers on Compact 0.36.x and on Preview:
+//   1. Can a contract take a fee in a shielded token (receiveShielded) and keep every fee in one
+//      merged coin (mergeCoinImmediate, writeCoin)?
+//   2. Can whoever is owed a payout pull it to their own coin key (sendShielded), with change
+//      written back so the contract keeps the rest?
+//   3. What does each step put in public: sizes, proof times, fees, and what the transcript shows.
+//
+// No admin key: nothing here can be changed after deployment, as with every Nightcast contract.
+// The fee and the accepted token are fixed in the constructor.
+//
+// For testing only, `mintTest` mints this probe's own shielded token to the caller, so a tester
+// on Preview has something to pay with. A real deployment would accept an existing token instead.
+
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// The secret behind a payee's claim key. Only its commitment is ever shown.
+witness claimSecret(): Bytes<32>;
+
+// The accepted token type (this probe's own test token) and the fee, fixed at deployment.
+export sealed ledger feeType: Bytes<32>;
+export sealed ledger fee: Uint<128>;
+export sealed ledger mintDomain: Bytes<32>;
+
+// Every fee taken, held as one merged coin. `holding` is false while the pot is empty.
+export ledger pot: QualifiedShieldedCoinInfo;
+export ledger holding: Boolean;
+
+// What each claim key is owed, in token atoms. Keys are commitments of payees' secrets.
+export ledger owed: Map<Bytes<32>, Uint<128>>;
+
+export ledger paid: Counter;
+export ledger mints: Counter;
+
+export pure circuit claimKeyOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "nightcast:shielded-probe:claim"), secret]);
+}
+
+constructor(f: Uint<128>, domain: Bytes<32>) {
+  assert(f > 0, "the fee must be something");
+  fee = disclose(f);
+  mintDomain = disclose(domain);
+  feeType = tokenType(disclose(domain), kernel.self());
+}
+
+// Test only: mint `amount` of the probe's token to the caller's own coin key.
+export circuit mintTest(amount: Uint<64>): [] {
+  const n = evolveNonce(mints.read(), pad(32, "nightcast:shielded-probe:mint"));
+  mints.increment(1);
+  mintShieldedToken(mintDomain, disclose(amount), n, left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey()));
+}
+
+// Pay the fee with a shielded coin of exactly `fee`, owed to `payee` (a claim key: in Nightcast,
+// an operator's or a requester's refund commitment). The coin comes from the caller's wallet in
+// the same transaction; no address of the payer appears.
+export circuit pay(coin: ShieldedCoinInfo, payee: Bytes<32>): [] {
+  const c = disclose(coin);
+  assert(c.color == feeType, "that isn't the accepted token");
+  assert(c.value == fee, "pay exactly the fee");
+  receiveShielded(c);
+  if (holding) {
+    pot.writeCoin(mergeCoinImmediate(pot, c), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+  } else {
+    pot.writeCoin(c, right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+    holding = true;
+  }
+  const k = disclose(payee);
+  const had = owed.member(k) ? owed.lookup(k) : 0;
+  owed.insert(k, (had + fee) as Uint<128>);
+  paid.increment(1);
+}
+
+// Pull `amount` of what the caller's claim key is owed, to the caller's own coin key.
+export circuit claim(amount: Uint<128>): [] {
+  const k = disclose(claimKeyOf(claimSecret()));
+  const a = disclose(amount);
+  assert(a > 0, "claim something");
+  assert(owed.member(k) && owed.lookup(k) >= a, "not that much is owed to this key");
+  assert(holding && pot.value >= a, "the pot doesn't hold that much");
+  owed.insert(k, (owed.lookup(k) - a) as Uint<128>);
+  const r = sendShielded(pot, left<ZswapCoinPublicKey, ContractAddress>(ownPublicKey()), a);
+  if (r.change.is_some) {
+    pot.writeCoin(r.change.value, right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+  } else {
+    holding = false;
+  }
+}
