@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { generateOracleSecretKey, NightcastSimulator, toHex } from '@nightcast/contract';
 import { listCommitment, outputBytes, pick, pickMany, randomInt, rollDice, shuffle, weightedPick } from '../pick.js';
+import { checkPrivateDraw, privateDrawReceipt, privateRandomness, privateTag } from '../private-draw.js';
 
 // Stand-in outputs: any 32 bytes behave like an oracle's answer here.
 const output = (i: number | string): Uint8Array => Uint8Array.from(createHash('sha256').update(`output ${i}`).digest());
@@ -120,5 +121,23 @@ describe('picking from a Nightcast output', { timeout: 120_000 }, () => {
     expect(pickMany(toHex(answered.output), [...NAMES], 2)).toEqual(winners);
     // a list changed afterwards no longer matches the request
     expect(toHex(sim.idFor(tag, Buffer.from(listCommitment([...NAMES, 'Finn']), 'hex')))).not.toBe(toHex(id));
+  });
+});
+
+describe('a private draw with the picking helpers', () => {
+  it('picks from the salted randomness: the same winners for anyone with the salt, others for the public value alone', () => {
+    const salt = new Uint8Array(32).fill(3);
+    const value = output('private');
+    const tag = privateTag(listCommitment([...NAMES]), salt);
+    const r = privateDrawReceipt(listCommitment([...NAMES]), salt);
+    const check = checkPrivateDraw(r, tag, value);
+    expect(check.ok).toBe(true);
+    if (!check.ok) return;
+    const winners = pickMany(privateRandomness(value, salt), [...NAMES], 2);
+    expect(pickMany(check.randomness, [...NAMES], 2)).toEqual(winners);
+    // Over many values, the salted pick differs from the public one about as often as chance says it should.
+    let differ = 0;
+    for (let i = 0; i < 200; i++) if (pick(privateRandomness(output(`p${i}`), salt), [...NAMES]) !== pick(output(`p${i}`), [...NAMES])) differ++;
+    expect(differ).toBeGreaterThan(120);
   });
 });

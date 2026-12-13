@@ -88,7 +88,7 @@ A shielded fee hides the payer, not the result: `valueFor(id)` is public once fi
 - The winner is derived as `H(value, salt)` over the entrant list.
 - Anyone holding the salt can check the draw against the public Nightcast value; nobody else learns the winner. A public draw simply publishes the salt.
 
-This needs no change to any Nightcast contract, works with unshielded or shielded fees, and could ship first in the SDK (`derive.ts`/`pick.ts`) and the raffle example. Combined with a shielded fee and a pulled shielded prize, a draw can hide who organised it, who won and what they won, while staying verifiable to those taking part.
+This needs no change to any Nightcast contract, and works with unshielded or shielded fees. It is in the SDK: `sdk/src/private-draw.ts`, described in [PRIVATE-DRAWS.md](PRIVATE-DRAWS.md). Combined with a shielded fee and a pulled shielded prize, a draw can hide who organised it, who won and what they won, while staying verifiable to those taking part.
 
 ## 7. Fit with the post-quantum branch
 
