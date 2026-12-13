@@ -26,6 +26,7 @@ These principles decide trade-offs. When a change conflicts with one, the princi
 
 - **No operator of last resort.** Every step that keeps the network moving (opening an epoch, seating a committee, finishing a ceremony, finalising and settling requests) can be sent by anyone, and the contract checks it.
 - **Paid from fees.** Operators are paid from request fees for answering; keepers who push the network forward are paid from the same fees (the finalise bounty and the settle tip). No treasury, no grants, no off-chain payroll.
+- **An even split per signer.** Every draw request carries a fixed fee, paid into Nightcast by whoever asks (a wallet or the consuming contract). After a small fixed slice for the keeper who moves the request on, the rest is split evenly among the operators who actually answered that round. It is not weighted by bond, so a large holder can't take over the income, and a growing network spreads it across more operators and groups. Operators' income grows with usage. The threshold network already works this way: the finalise bounty, then equal shares for every seat that answered in time ([THRESHOLD.md](THRESHOLD.md)).
 - **Bonds make failure cost something.** An operator that misses its duties loses part of its bond, by rules fixed at deployment. Fines go to nobody, so nobody gains from someone else's failure.
 - **Payouts are pulled.** Whoever is owed money claims it with their own key or secret. The contract never depends on pushing a payment to someone.
 - **It runs without its founder.** Nothing depends on any one person being around. Open keepers paid from fees keep the day-to-day running with or without the team. For the next version, the code stays open, fully documented and buildable by anyone, so the community can deploy it themselves and apps can choose to move.
@@ -64,7 +65,11 @@ These principles decide trade-offs. When a change conflicts with one, the princi
 
 - **Groups multiply.** A threshold group works like a cell that divides: when a group is full, operators can split off and form a new threshold group of their own, so the network keeps growing without anyone adding to it.
 - **Each group stands on its own.** A new group has its own committee, keys, bonds and fees, under the same locked rules as every other group.
-- **Apps choose which group to trust.** Decided: by both bond size and track record (how reliably a group has answered on chain). How the two are weighed against each other is still open.
+- **Apps choose which group to trust.** Decided: by both bond size and track record.
+  - **Bond size is a floor.** A minimum bond, fixed at deployment, to join a group. Bonds are collateral and count toward being chosen; they never buy a bigger share of the fees.
+  - **Track record builds up on chain.** From what every group's history already shows, such as missed or late answers.
+  - **Each app sets its own weighting.** How much an app weighs bond against history is the app's choice, not hard-coded in Nightcast, so the contracts stay locked while apps can change their minds.
+  - **Numbers wait for data.** The bond floor and suggested weightings will be set from real results on Preview.
 - **Still to specify.** When a group counts as full, how a split is triggered and checked on chain, and how a consumer finds and compares groups. [THRESHOLD.md](THRESHOLD.md) describes one network today; splitting is the design direction, not yet built.
 
 ## Roadmap to one Nightcast
