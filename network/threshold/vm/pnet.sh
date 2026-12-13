@@ -31,6 +31,10 @@
 #                                     of Midnight's: check that they answer and are in step, then on (or off)
 #                                     writes (or removes) /root/nightcast-preview/own-node.env, which every
 #                                     command here reads. Restart the team after (team-stop, team-start).
+#   bash pnet.sh agent-new <name> [tNIGHT]   a wallet of its own for an AI agent (agents/<name>.secret), sent
+#                                     tNIGHT (50 by default) from the Preview wallet: the agent pays its own fees
+#   bash pnet.sh agent <name>         the MCP server (stdio) for that agent, paying from its own wallet
+#                                     (docs/AGENT.md): the command an MCP client runs
 #
 # A second network beside it (PNET=<name>): its own contract, record, keys and team in
 # /root/nightcast-preview/<name>, sharing the Preview wallet (one command at a time across both: one
@@ -129,6 +133,27 @@ case "${1:-}" in
         ;;
       *) echo "own-node check | on | off" >&2; exit 2 ;;
     esac
+    ;;
+  agent-new)
+    a="${2:-}"; [[ "$a" =~ ^[a-z0-9-]+$ ]] || { echo "usage: bash $0 agent-new <name> [tNIGHT] (a short name: lowercase letters, digits, dashes)" >&2; exit 2; }
+    mkdir -p "$HOME_DIR/agents" && chmod 700 "$HOME_DIR/agents"
+    w="$HOME_DIR/agents/$a.secret"
+    if [ -f "$w" ]; then echo "agent $a has a wallet already"; else
+      node -e 'const fs=require("fs"),c=require("crypto");fs.writeFileSync(process.argv[1],JSON.stringify({role:"wallet",seed:c.randomBytes(32).toString("hex")},null,2)+"\n",{mode:0o600,flag:"wx"})' "$w"
+      echo "new wallet for agent $a"
+    fi
+    addr=$(node -e 'import("@nightcast/deploy").then(d=>process.stdout.write(d.walletAddressOf("preview",JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).seed)))' "$w")
+    echo "agent $a pays from: $addr"
+    [ -f "$HOME_DIR/agents/$a.funded" ] && { echo "funded already ($(cat "$HOME_DIR/agents/$a.funded"))"; exit 0; }
+    sent=$(TEAM_OK=1 bash "$0" do "send:$addr:${3:-50}" 2>&1 || true)
+    if echo "$sent" | grep -q 'sent to'; then echo "${3:-50} tNIGHT, $(date -u '+%Y-%m-%d %H:%M') UTC" > "$HOME_DIR/agents/$a.funded"; say "agent $a funded with ${3:-50} tNIGHT. Its MCP server: bash $0 agent $a"
+    else echo "$sent" | grep -vE 'RPC-CORE' | tail -n 12 >&2; echo "sending to agent $a didn't go through: run agent-new again" >&2; exit 1; fi
+    ;;
+  agent)
+    a="${2:-}"; w="$HOME_DIR/agents/$a.secret"
+    [ -n "$a" ] && [ -f "$w" ] || { echo "no wallet for agent '$a': bash $0 agent-new <name>" >&2; exit 1; }
+    proof_up
+    exec node network/threshold/ops/agent.mjs --network preview --wallet "$w" --dir "$HOME_DIR/agents/$a" --proof-server-port "$PORT"
     ;;
   keys)
     node network/threshold/ops/keys.mjs operators --dir "$DATA" --count "${COUNT:-5}"
