@@ -14,6 +14,8 @@
 #   bash pnet.sh proof-stop           stop it
 #   bash pnet.sh keys                 add 5 independent operator keys to $DATA (the house's and the pools' are kept)
 #   bash pnet.sh status               what the chain shows of the contract (no wallet)
+#   bash pnet.sh record [file]        each operator's track record: seats, answers on time, late and missing,
+#                                     missed answering times, stand-downs, bond (no wallet); [file]: also as JSON
 #   bash pnet.sh coins [n]            give the Preview wallet n DUST coins to pay fees with (3 by default)
 #   bash pnet.sh first                load the pool list, register the house's four and op-1, link op-1 to pool-1
 #   bash pnet.sh ask [tag]            a request from the wallet, every seat's answer, and the value (team stopped,
@@ -146,6 +148,9 @@ case "${1:-}" in
     ;;
   status)
     node network/threshold/ops/ops.mjs status --network preview --proof-server-port "$PORT"
+    ;;
+  record)
+    node network/threshold/ops/record.mjs --network preview --proof-server-port "$PORT" ${2:+--json "$2"}
     ;;
   first|do|ask|coins)
     if pgrep -f "pnet-team-loop $TEAM/" >/dev/null && [ "${TEAM_OK:-}" != 1 ]; then echo "the Preview team is running and acts for the same seats: stop it first (bash $0 team-stop), or for a request alone: TEAM_OK=1 bash $0 do request:<tag>" >&2; exit 1; fi

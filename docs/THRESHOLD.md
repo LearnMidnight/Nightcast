@@ -137,6 +137,16 @@ The project takes nothing from the network and holds none of its money.
 
 A miss is counted once per answering window, however many requests that window held, so a burst of requests can't stand a seat down. Every number (epoch length, windows, fee, bond, penalties) is set at deployment and can't be changed, and the constructor refuses unsafe combinations, such as a miss penalty worth less than the fee.
 
+## Track record
+
+Every operator's history is on chain, so anyone can read it without trusting the operator or us: `node network/threshold/ops/record.mjs --network <network> [--json <file>]` (`pnet.sh record` on Preview). For each operator it shows:
+- its bond, and what it has earned and not yet claimed;
+- every seat it has held, and whether it finished dealing;
+- for each request its committees were asked, whether its share landed on time, late, or not at all;
+- the answering times it was counted a miss in, and how often it was stood down.
+
+It is the first piece of choosing groups by bond and track record ([DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md), section 8). The ledger keeps only the total of fines taken (`forfeited`) and not fees already claimed, so neither is shown per operator. The counting is in `ops/record-core.mjs`, checked by `ops/record.check.mjs`.
+
 ## Rules for consumers
 
 - **Commit before you ask.** A value is public as soon as *t* answers are on chain, before anyone finalises. Ticket sales, bets and anything else the value decides must close before the request is made.
