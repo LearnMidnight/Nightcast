@@ -71,7 +71,7 @@ jobs:
             for f in v1 pq probe; do
               echo; echo "### $f"; echo '```'
               # compact draws a progress display on a terminal: keep its circuit lines, without escapes
-          sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r/\n/g' "$f-compile.log" | grep -E 'circuit|k=|rows|Exception|error' | sort -u || true
+          sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r/\n/g' "$f-compile.log" | grep -oE 'circuit "[^"]+" \(k=[0-9]+, rows=[0-9]+\)|Exception.*' | sort -u || true
               echo '```'
             done
             echo; echo "### Proving and verifier keys (bytes)"; echo '```'
