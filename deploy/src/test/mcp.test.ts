@@ -10,7 +10,8 @@ import { checkRequest } from '../check.js';
 import { clientOf, serveHttp } from '../mcp/http.js';
 import { handle, type Tool } from '../mcp/rpc.js';
 import { isStaleFee, positionsOf, RESTART, runMcp, SERVER_INFO, Watchdog } from '../mcp/serve.js';
-import { INSTRUCTIONS, nightcastTools, type RandomnessBackend } from '../mcp/tools.js';
+import { Counter, INSTRUCTIONS, nightcastTools, type RandomnessBackend } from '../mcp/tools.js';
+import { payerSecret } from '../mcp/caller-pays.js';
 import type { DeploymentRecord } from '../record.js';
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
@@ -205,6 +206,173 @@ describe('the MCP tools', () => {
   });
 });
 
+/**
+ * A caller-pays backend over the simulator: `prepare` stands in for proving (it records the call and returns
+ * marker bytes), and `pay` stands in for the caller's wallet sending the prepared request.
+ */
+const callerBackend = (o: { prepareDelayMs?: number; failWith?: () => Error } = {}) => {
+  const { sim, backend: base } = simBackend();
+  const SERVER = new Uint8Array(32).fill(9);
+  const prepared: { tag: Uint8Array; seed: Uint8Array; deadline: bigint; refundTo: Uint8Array; ttl: number }[] = [];
+  const backend: RandomnessBackend = {
+    ...base,
+    submit: undefined as never,
+    payment: 'caller',
+    refundAddress(text) {
+      const m = /^mn_addr_test1([0-9a-f]{64})$/.exec(text);
+      if (!m) throw new Error('not an address on this network');
+      return Uint8Array.from(Buffer.from(m[1], 'hex'));
+    },
+    idForPayer: (refundTo, tag, seed) => sim.idFor(tag, seed, payerSecret(SERVER, refundTo)),
+    async prepare(call, ttl) {
+      if (o.prepareDelayMs) await new Promise((r) => setTimeout(r, o.prepareDelayMs));
+      if (o.failWith) throw o.failWith();
+      prepared.push({ ...call, ttl });
+      return { era: 'v9', bytes: Uint8Array.from([prepared.length]) };
+    },
+  };
+  const pay = (i: number) => {
+    const c = prepared[i];
+    return sim.request(c.tag, c.seed, c.deadline, { requesterSecret: payerSecret(SERVER, c.refundTo) }, c.refundTo);
+  };
+  return { sim, backend, prepared, pay };
+};
+const ADDR_A = `mn_addr_test1${'aa'.repeat(32)}`;
+const ADDR_B = `mn_addr_test1${'bb'.repeat(32)}`;
+
+describe('a hosted server where each caller pays', () => {
+  it('prepares a request for the caller to pay; once paid, it is checked and derived like any other', async () => {
+    const { sim, backend, prepared, pay } = callerBackend();
+    const tools = nightcastTools(backend);
+    const names = ['Ava', 'Ben', 'Chloe'];
+    const fp = listCommitment(names);
+    const res = await call(tools, 'nightcast_request_random', { purpose: 'raffle-2026-12-13', seed: fp, refund_address: ADDR_A });
+    expect(res.isError).toBeFalsy();
+    const id = field(res.text, 'request id')!;
+    expect(field(res.text, 'ledger era')).toBe('v9');
+    expect(res.text).toMatch(/Nothing is on chain yet/);
+    expect(res.text).toMatch(/\.\/nightcast pay --network local/);
+    expect(res.text.trim().split('\n').at(-1)).toBe('01');
+    expect(prepared).toHaveLength(1);
+    // The refund goes to the caller's own address, and the deadline is a whole minute.
+    expect(hex(prepared[0].refundTo)).toBe('aa'.repeat(32));
+    expect(prepared[0].deadline % 60n).toBe(0n);
+    expect(prepared[0].ttl).toBeGreaterThanOrEqual(60);
+
+    // Not on chain until the caller's wallet sends it.
+    expect((await call(tools, 'nightcast_check_request', { id })).text).toMatch(/once your wallet has sent it/);
+    expect(hex(pay(0))).toBe(id);
+    sim.fulfil(Uint8Array.from(Buffer.from(id, 'hex')));
+    const after = await call(tools, 'nightcast_check_request', { id, purpose: 'raffle-2026-12-13', seed: fp });
+    expect(after.isError).toBe(false);
+    const output = field(after.text, 'output')!;
+    // Anyone can check the id against the purpose and seed: the payer's requester is on chain.
+    expect(after.text).toMatch(/PASS {2}id matches/i);
+    expect((await call(tools, 'nightcast_derive', { output, kind: 'pick', items: names })).text).toBe(pick(output, names));
+  });
+
+  it('keeps callers apart: the same purpose and seed with two refund addresses are two requests', async () => {
+    const { backend, prepared, pay } = callerBackend();
+    const tools = nightcastTools(backend);
+    const seed = 'cd'.repeat(32);
+    const a = field((await call(tools, 'nightcast_request_random', { purpose: 'p', seed, refund_address: ADDR_A }, 'x')).text, 'request id');
+    const b = field((await call(tools, 'nightcast_request_random', { purpose: 'p', seed, refund_address: ADDR_B }, 'y')).text, 'request id');
+    expect(a).not.toBe(b);
+    pay(0);
+    pay(1); // both go through: neither caller can take the other's id
+    expect(prepared).toHaveLength(2);
+  });
+
+  it('answers a retry within the minute with the same transaction, without proving again', async () => {
+    const { backend, prepared } = callerBackend();
+    const tools = nightcastTools(backend, { preparesPerClientHour: 1 });
+    const args = { purpose: 'p', seed: 'ab'.repeat(32), refund_address: ADDR_A };
+    const first = await call(tools, 'nightcast_request_random', args);
+    const again = await call(tools, 'nightcast_request_random', args);
+    expect(again.isError).toBeFalsy();
+    expect(again.text).toBe(first.text);
+    expect(prepared).toHaveLength(1);
+    // A new request is a new proof, and counts against the limit.
+    expect((await call(tools, 'nightcast_request_random', { ...args, purpose: 'q' })).text).toMatch(/Limit reached: 1 prepared/);
+  });
+
+  it('says a request already on chain is there, instead of preparing it again', async () => {
+    const { backend, prepared, pay } = callerBackend();
+    const tools = nightcastTools(backend);
+    const args = { purpose: 'p', seed: 'ab'.repeat(32), refund_address: ADDR_A };
+    await call(tools, 'nightcast_request_random', args);
+    pay(0);
+    const res = await call(tools, 'nightcast_request_random', args);
+    expect(res.text).toMatch(/Already on chain/);
+    expect(prepared).toHaveLength(1);
+  });
+
+  it('limits prepares per client, counting calls sent together, and gives back a slot a failure used', async () => {
+    const { backend } = callerBackend({ prepareDelayMs: 20 });
+    const tools = nightcastTools(backend, { preparesPerClientHour: 2, proofsAtOnce: 4, proofQueue: 4 });
+    const many = await Promise.all(
+      [1, 2, 3].map((i) => call(tools, 'nightcast_request_random', { purpose: `p${i}`, refund_address: ADDR_A })),
+    );
+    expect(many.filter((r) => !r.isError)).toHaveLength(2);
+    expect(many.filter((r) => /Limit reached/.test(r.text))).toHaveLength(1);
+    // Another client has its own limit.
+    expect((await call(tools, 'nightcast_request_random', { purpose: 'p4', refund_address: ADDR_A }, 'other')).isError).toBeFalsy();
+
+    const failing = callerBackend({ failWith: () => new Error('proof server unreachable') });
+    const t2 = nightcastTools(failing.backend, { preparesPerClientHour: 1 });
+    expect((await call(t2, 'nightcast_request_random', { purpose: 'p', refund_address: ADDR_A })).text).toMatch(/could not be prepared: proof server unreachable/);
+    expect((await call(t2, 'nightcast_request_random', { purpose: 'p', refund_address: ADDR_A })).text).toMatch(/could not be prepared/); // not "Limit reached"
+  });
+
+  it('tells callers beyond the proof queue that it is busy, without counting it against them', async () => {
+    const { backend } = callerBackend({ prepareDelayMs: 50 });
+    const tools = nightcastTools(backend, { proofsAtOnce: 1, proofQueue: 0, preparesPerClientHour: 1 });
+    const [first, second] = await Promise.all([
+      call(tools, 'nightcast_request_random', { purpose: 'a', refund_address: ADDR_A }, 'c1'),
+      call(tools, 'nightcast_request_random', { purpose: 'b', refund_address: ADDR_B }, 'c2'),
+    ]);
+    expect(first.isError).toBeFalsy();
+    expect(second.text).toMatch(/Busy/);
+    expect((await call(tools, 'nightcast_request_random', { purpose: 'b', refund_address: ADDR_B }, 'c2')).isError).toBeFalsy();
+  });
+
+  it('refuses a missing or wrong refund address', async () => {
+    const { backend, prepared } = callerBackend();
+    const tools = nightcastTools(backend);
+    expect((await call(tools, 'nightcast_request_random', { purpose: 'p', refund_address: 'mn_addr_other1xyz' })).text).toMatch(/refund_address must be your unshielded address on local/);
+    expect((await call(tools, 'nightcast_request_random', { purpose: 'p' })).text).toMatch(/refund_address must be/);
+    expect(prepared).toHaveLength(0);
+  });
+
+  it('describes caller-pays in nightcast_about, and needs its parts', async () => {
+    const { backend } = callerBackend();
+    expect((await call(nightcastTools(backend), 'nightcast_about', {})).text).toMatch(/You pay for your own requests/);
+    expect(() => nightcastTools({ ...backend, prepare: undefined })).toThrow(/caller-pays backend needs/);
+  });
+});
+
+describe('the client counters', () => {
+  it('hold at most their size, dropping the least recently used client', () => {
+    const c = new Counter(2);
+    c.add('a', 1);
+    c.add('b', 2);
+    c.count('a', 1000, 3); // a is used again
+    c.add('c', 4);
+    expect(c.size).toBe(2);
+    expect(c.count('b', 1000, 5)).toBe(0);
+    expect(c.count('a', 1000, 5)).toBe(1);
+  });
+
+  it('take back a reservation', () => {
+    const c = new Counter();
+    c.add('a', 10);
+    c.add('a', 20);
+    c.undo('a', 20);
+    expect(c.count('a', 1000, 30)).toBe(1);
+    c.undo('nobody', 5);
+  });
+});
+
 describe('the JSON-RPC layer', () => {
   it('initializes, lists the five tools and calls one', async () => {
     const tools = nightcastTools(simBackend().backend);
@@ -249,10 +417,16 @@ describe('the HTTP transport', () => {
     }
   });
 
-  it('takes the client from X-Forwarded-For only behind a trusted proxy', () => {
-    const req = { headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }, socket: { remoteAddress: '127.0.0.1' } } as never;
-    expect(clientOf(req, true)).toBe('203.0.113.9');
-    expect(clientOf(req, false)).toBe('127.0.0.1');
+  it('takes the client from the entry your own proxies added to X-Forwarded-For', () => {
+    const req = { headers: { 'x-forwarded-for': '203.0.113.9, 198.51.100.7' }, socket: { remoteAddress: '127.0.0.1' } } as never;
+    expect(clientOf(req, 0)).toBe('127.0.0.1');
+    // One proxy: the entry it appended, the last one; whatever came before was sent by the client.
+    expect(clientOf(req, 1)).toBe('198.51.100.7');
+    expect(clientOf(req, 2)).toBe('203.0.113.9');
+    // Fewer entries than proxies: the connection's own address, so such requests share one limit.
+    expect(clientOf(req, 3)).toBe('127.0.0.1');
+    const v6 = { headers: { 'x-forwarded-for': '2001:db8:1:2:aaaa::1' }, socket: { remoteAddress: '127.0.0.1' } } as never;
+    expect(clientOf(v6, 1)).toBe('2001:db8:1:2::/64');
   });
 });
 
@@ -315,7 +489,7 @@ describe('stopping for a restart', () => {
     let restart: string | undefined;
     const run = runMcp({
       backend: simBackend().backend,
-      mode: { kind: 'http', host: '127.0.0.1', port, trustProxy: false, origins: [] },
+      mode: { kind: 'http', host: '127.0.0.1', port, proxyHops: 0, origins: [] },
       logger: quiet,
       restartWhen: () => restart,
       checkEveryMs: 20,

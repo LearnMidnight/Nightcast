@@ -804,6 +804,20 @@ export const nightcastProviders = (
 ): NightcastProviders => contractProviders<NightcastCircuits, typeof NIGHTCAST_PRIVATE_STATE_ID, NightcastPrivateState>(session, wallet, dir);
 
 /**
+ * What a hosted caller-pays server proves requests with (mcp/prepare.ts): the chain, Nightcast's circuit
+ * files and the proof server. No wallet: the caller's own wallet balances and sends each request.
+ */
+export const prepareProviders = (session: Session, dir = zkConfigPath()) => {
+  const zkConfigProvider = new NodeZkConfigProvider<NightcastCircuits>(dir, { verify: 'require-if-present' });
+  return {
+    publicDataProvider: indexerPublicDataProvider(session.config.indexer, session.config.indexerWS),
+    zkConfigProvider,
+    proofProvider: httpClientProofProvider({ url: session.config.proofServer, zkConfigProvider, timeout: proveTimeoutMs() }),
+    networkId: session.config.networkId,
+  };
+};
+
+/**
  * midnight-js providers for any compiled contract whose assets (`keys/`,
  * `zkir/`) are in `dir`, paying with `wallet`. Private state is kept in
  * memory only.
