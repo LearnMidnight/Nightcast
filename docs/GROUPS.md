@@ -30,13 +30,20 @@ A new group must be able to seat a safe committee by itself, without the house. 
 
 **Proposed rule:** a group can split when **seven are seated and at least four more have been waiting for a whole epoch.** Then anyone may send `split`. It is paid a small fixed bounty from the group's fees, like the finalise bounty, so a keeper does it.
 
-**Who goes:** the **waiting operators, in ring order**: at least four and at most seven of them. The group that stays keeps its seven. Fixing it by ring order means nobody chooses who goes together.
+**Who goes: chosen by Nightcast's own value** (Jack, 14 Dec: "why cant nightcast deside who splits using the vrf"). Ring order alone has a weakness: operators next to each other in the pool list always sit, wait and split together, so neighbouring pools that collude would leave together. A shuffle by the group's own value breaks that up. It is also Nightcast using its own product to run itself. Three safeguards keep it from being gamed:
 
-**Two alternatives** (open):
+1. **The list is frozen first.** `split` fixes the set that may go: every operator waiting at that moment, plus, if the group wants mixing, the seated ones too (an open question below). Nobody joins, leaves, is revoked or stood down until the split is done, as seating already works.
+2. **One forced request, no second try.** In the same transaction, the contract makes one request of the group's serving committee, with a fixed tag (`"split"`, the group and the split's number). So there is exactly one possible value, and nobody chose when it was asked. If the request goes void (members stay silent), the split **falls back to ring order** instead of asking again, so withholding answers can never buy a re-roll. The request's fee comes from the split bounty's pool, not from anyone's wallet.
+3. **A shuffle by that value.** Once the value is in, anyone sends `finishSplit`. The frozen set is shuffled with the value (the same Fisher–Yates shuffle as the SDK's `shuffle`, so anyone can recheck it), and the first four to seven form the new group; the rest stay.
+
+**What is left after the safeguards:**
+- A committee with a colluding majority (t of its seats) can work out the value before anyone else, but the set is frozen and the request forced, so knowing early gains it nothing.
+- That committee already controls its own group's values, so the split hands it nothing new.
+- Colluders **below** the threshold can no longer arrange to leave together, which ring order alone allowed.
+
+**Two other ways** (kept as alternatives):
 - **Split at a size:** at 11 operators, divide into 7 + 4. Simpler to state, but it moves seated operators, which disturbs a serving committee.
 - **Voluntary founding:** any four or more waiting operators sign together to start a group. Operators pick who they work with, which is natural. But a few colluding pools could found a group they control. Apps would then have to rely on the track record to avoid it, and a new group starts with none.
-
-Ring order is proposed because nobody chooses anything. A group that colludes still gains nothing from the split itself: it would need t of its seats, and a new group has no track record, so apps would wait before trusting it.
 
 ## A new group's life
 
@@ -98,7 +105,8 @@ From [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md), section 8: by **bond** and **
 
 | Risk | Answer |
 |---|---|
-| Colluding pools end up together in one group | Ring order decides who splits, not the pools. A new group has no track record, so apps don't trust it at once. |
+| Colluding pools end up together in one group | Who goes is drawn by the group's own value, from a frozen list, with one forced request and ring order as the fallback. Pools can't choose, and neighbours in the list aren't kept together. A new group has no track record, so apps don't trust it at once. |
+| Members withhold answers to stop the draw | The split request goes void and the split falls back to ring order. There is no second request, so withholding buys nothing. |
 | A group shrinks below four | It stops opening epochs; its serving committee carries on up to four epoch lengths, then its requests void and refund. Its operators may join another group (a sit-out rule may apply). |
 | Splitting leaves the old group short | Only the waiting operators go; the seven seated stay. |
 | Too many tiny groups | A group forms only from four waiting operators, after a full epoch of waiting. |
@@ -107,12 +115,13 @@ From [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md), section 8: by **bond** and **
 
 ## Open questions
 
-1. Ring-order split, a split at a size, or voluntary founding?
-2. Join the smallest group, or the operator's choice?
-3. Shape B's circuit budget: does `split` fit in the deploy, or does it need its own update?
-4. Bonds in shape A: an exception to the sit-out after leaving, for operators moving in a split?
-5. The bond floor and suggested weightings: from Preview data ("numbers wait for data").
-6. Does the house ever seat in new groups? Proposed: never.
+1. Who may be drawn: only the waiting operators, or the seated ones too (more mixing, but it disturbs the serving committee at its next epoch)? And how many go: always four, or as many as are waiting, up to seven?
+2. The other ways (a split at a size, voluntary founding), if the value-based draw is rejected.
+3. Join the smallest group, or the operator's choice?
+4. Shape B's circuit budget: do `split` and `finishSplit` fit in the deploy, or do they need their own update?
+5. Bonds in shape A: an exception to the sit-out after leaving, for operators moving in a split? In shape A the draw has to be voluntary to follow, since one contract can't move operators into another.
+6. The bond floor and suggested weightings: from Preview data ("numbers wait for data").
+7. Does the house ever seat in new groups? Proposed: never.
 
 ## Next
 
