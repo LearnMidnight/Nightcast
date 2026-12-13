@@ -15,12 +15,20 @@ These principles decide trade-offs. When a change conflicts with one, the princi
 
 **Known risk, accepted.** Midnight's guidance on updatability recommends keeping a maintenance authority for contracts whose state can't practically migrate, and warns that a change to the proof system can leave a deployed circuit unable to prove or verify. Nightcast accepts that risk rather than keep any key over its contracts. To make redeploying cheap, it keeps long-lived state small (bonds and unclaimed earnings their owners can withdraw at any time) and ships every deployment ready to be replaced. If a proof-system change stops a deployment, it stops; its replacement is deployed locked like the rest.
 
+**Upgrades as new versions.** Nightcast will be upgraded, but never in place:
+
+- **Each version is locked.** Once deployed, a version does exactly what its code says, for as long as it runs. Nobody can change its rules or tilt its draws.
+- **An upgrade is a new deployment.** A new version is a new contract with its own address, built from published code and checkable with `./nightcast verify`.
+- **Apps choose to move.** Consumers and operators migrate when they decide to. Nobody can move them, and nobody can switch a draw onto different code without the app choosing it.
+- **Old versions run until drained.** A version that has been replaced keeps answering, paying and refunding by its own rules until its open requests are done and its bonds and earnings are claimed.
+
 ## 2. It runs itself
 
 - **No operator of last resort.** Every step that keeps the network moving (opening an epoch, seating a committee, finishing a ceremony, finalising and settling requests) can be sent by anyone, and the contract checks it.
 - **Paid from fees.** Operators are paid from request fees for answering; keepers who push the network forward are paid from the same fees (the finalise bounty and the settle tip). No treasury, no grants, no off-chain payroll.
 - **Bonds make failure cost something.** An operator that misses its duties loses part of its bond, by rules fixed at deployment. Fines go to nobody, so nobody gains from someone else's failure.
 - **Payouts are pulled.** Whoever is owed money claims it with their own key or secret. The contract never depends on pushing a payment to someone.
+- **It runs without its founder.** Nothing depends on any one person being around. Open keepers paid from fees keep the day-to-day running with or without the team. For the next version, the code stays open, fully documented and buildable by anyone, so the community can deploy it themselves and apps can choose to move.
 
 ## 3. Nobody can choose, know early, or stop a value
 
@@ -52,6 +60,13 @@ These principles decide trade-offs. When a change conflicts with one, the princi
 - **Experimental until audited.** Testnets only until an independent security audit and a cryptographer's review of the threshold design.
 - **Measure on chain, then claim.** A feature counts as working when it has run with real proofs on a public network, and the docs say which network and when.
 
+## 8. A network that grows by itself
+
+- **Groups multiply.** A threshold group works like a cell that divides: when a group is full, operators can split off and form a new threshold group of their own, so the network keeps growing without anyone adding to it.
+- **Each group stands on its own.** A new group has its own committee, keys, bonds and fees, under the same locked rules as every other group.
+- **Apps choose which group to trust.** Decided: by both bond size and track record (how reliably a group has answered on chain). How the two are weighed against each other is still open.
+- **Still to specify.** When a group counts as full, how a split is triggered and checked on chain, and how a consumer finds and compares groups. [THRESHOLD.md](THRESHOLD.md) describes one network today; splitting is the design direction, not yet built.
+
 ## Roadmap to one Nightcast
 
 The aim is one post-quantum Nightcast with both shielded and unshielded modes, so a draw can be private or public:
@@ -60,4 +75,5 @@ The aim is one post-quantum Nightcast with both shielded and unshielded modes, s
 2. **Post-quantum VRF prototype.** A hash-only construction, ready for a post-quantum proof system ([#118](https://github.com/LearnMidnight/Nightcast/pull/118), draft).
 3. **Shielded payments and private draws.** An optional shielded fee path beside NIGHT, salted private draws in the SDK, and a probe contract to test it on Preview ([#119](https://github.com/LearnMidnight/Nightcast/pull/119), draft).
 4. **One contract.** A post-quantum threshold network that offers both modes, deployed locked, with Starfall and LunaSpin moved onto it.
-5. **Audit, then Mainnet** ([#15](https://github.com/LearnMidnight/Nightcast/issues/15), [#16](https://github.com/LearnMidnight/Nightcast/issues/16)).
+5. **Groups that split.** Full threshold groups splitting into new ones, and consumers choosing groups by bond size and track record (section 8).
+6. **Audit, then Mainnet** ([#15](https://github.com/LearnMidnight/Nightcast/issues/15), [#16](https://github.com/LearnMidnight/Nightcast/issues/16)).
