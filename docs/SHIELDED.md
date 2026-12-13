@@ -125,7 +125,7 @@ Risks:
 
 Run in memory with `bash network/threshold/check/run-shielded.sh` (Compact 0.36.x, `npm ci` at the top, then `npm install` in `network/`). The in-memory runtime records shielded effects but doesn't run Zswap, so it checks the rules and the bookkeeping. The Preview run has to show the coins really move and measure proof sizes, times and fees. One thing to watch there: `claim` sends to `ownPublicKey()`, which puts the claimer's coin public key in the transcript.
 
-Status: written, not yet compiled. Compiling needs the Compact toolchain and the repository's dependencies installed.
+Status, 13 Dec 2026: compiles on Compact 0.36.1 (`SKIP_ZK=1 bash network/threshold/check/run-shielded.sh`) and passes 11 in-memory checks. The checks also confirm what each call records: `pay` receives one coin and spends nothing; a second `pay` spends the pot and the new fee and makes one merged coin; `claim` spends the pot once and makes two coins (the payout and the change), or one when it empties the pot. Proving keys and circuit sizes are not measured yet (the build that ran couldn't fetch Midnight's parameters file); the full `run-shielded.sh` with keys measures them. Nothing has run on Preview.
 
 ## Sources
 
