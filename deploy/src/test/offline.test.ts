@@ -117,6 +117,39 @@ describe('verifyDeployment', () => {
   });
 });
 
+describe('Preview endpoints', () => {
+  const logger = createLogger('silent');
+  const indexer = { NIGHTCAST_INDEXER_URL: 'http://100.74.218.21:8089/api/v4/graphql', NIGHTCAST_INDEXER_WS: 'ws://100.74.218.21:8089/api/v4/graphql/ws' };
+  const node = { NIGHTCAST_NODE_URL: 'http://100.74.218.21:9945', NIGHTCAST_NODE_WS: 'ws://100.74.218.21:9945' };
+
+  it('are Midnight\'s own Preview node and indexer, with no project id', () => {
+    const c = publicEndpoints('preview', logger, undefined, {});
+    expect(new URL(c.indexer).hostname).toMatch(/preview\.midnight\.network$/);
+    expect(new URL(c.node).hostname).toMatch(/preview\.midnight\.network$/);
+    expect(c.networkId).toBe('preview');
+  });
+
+  it('use a node and an indexer of your own when the environment names them, alone or together', () => {
+    const both = publicEndpoints('preview', logger, undefined, { ...indexer, ...node });
+    expect([both.indexer, both.indexerWS, both.node, both.nodeWS]).toEqual([indexer.NIGHTCAST_INDEXER_URL, indexer.NIGHTCAST_INDEXER_WS, node.NIGHTCAST_NODE_URL, node.NIGHTCAST_NODE_WS]);
+    expect(both.networkId).toBe('preview');
+    const onlyNode = publicEndpoints('preview', logger, undefined, node);
+    expect(onlyNode.node).toBe(node.NIGHTCAST_NODE_URL);
+    expect(new URL(onlyNode.indexer).hostname).toMatch(/preview\.midnight\.network$/);
+    const onlyIndexer = publicEndpoints('preview', logger, undefined, indexer);
+    expect(onlyIndexer.indexer).toBe(indexer.NIGHTCAST_INDEXER_URL);
+    expect(new URL(onlyIndexer.node).hostname).toMatch(/preview\.midnight\.network$/);
+    expect(blockfrostServes('preview', { ...indexer, ...node })).toEqual({ indexer: false, node: false });
+  });
+
+  it('refuse half a node, or addresses of the wrong kind', () => {
+    expect(() => publicEndpoints('preview', logger, undefined, { NIGHTCAST_NODE_URL: node.NIGHTCAST_NODE_URL })).toThrow(/go together/);
+    expect(() => publicEndpoints('preview', logger, undefined, { NIGHTCAST_NODE_URL: 'ws://x:1', NIGHTCAST_NODE_WS: 'ws://x:1' })).toThrow(/http or https/);
+    expect(() => publicEndpoints('preview', logger, undefined, { NIGHTCAST_NODE_URL: 'http://x:1', NIGHTCAST_NODE_WS: 'http://x:1' })).toThrow(/ws or wss/);
+    expect(publicEndpoints('preview', logger, undefined, { NIGHTCAST_NODE_URL: 'blockfrost', NIGHTCAST_NODE_WS: 'blockfrost' }).node).toMatch(/preview\.midnight\.network/);
+  });
+});
+
 describe('Blockfrost endpoints', () => {
   const logger = createLogger('silent');
 
