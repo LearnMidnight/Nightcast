@@ -27,17 +27,47 @@
 #   bash pnet.sh team-stop            stop them (only these: matched by $TEAM and pnet-team-loop)
 #   bash pnet.sh team-log [lines]     whether each is running, and the end of its log
 #   bash pnet.sh team-status          what the chain shows about each of the five (no wallets)
+#
+# A second network beside it (PNET=<name>): its own contract, record, keys and team in
+# /root/nightcast-preview/<name>, sharing the Preview wallet (one command at a time across both: one
+# lock) and the proof server (one proof at a time across both teams: one lock). For a re-enactment of
+# a launch: one house operator first, then independents joining one at a time.
+#   PNET=replay bash pnet.sh init        copy the house's and the pools' keys and the pool list, and
+#                                        make 7 independent operator keys (COUNT=7)
+#   PNET=replay bash pnet.sh deploy      deploy its own contract, locked (shorter times: SLACK=300,
+#                                        ANSWER=3000, CEREMONY=9000, EPOCH=18000, the shortest the
+#                                        operators' 240 s link lead allows: a 5-hour epoch)
+#   PNET=replay bash pnet.sh launch      load the pool list, register house-1 alone, give it a wallet and
+#                                        start it: the first epoch is 1 of 1
+#   PNET=replay bash pnet.sh join <op-N> <pool-N>   an independent joins: registered and linked to its
+#                                        pool (from the Preview wallet), given a wallet (TNIGHT each,
+#                                        150 by default) and started; it counts from the next epoch
+#   Then status, team-log, team-status, team-stop and team-start as usual, with PNET=replay (its
+#   members: house-1 and every independent that joined, kept in $DATA/members).
 set -euo pipefail
 
 REPO=/root/Nightcast-preview
 HOME_DIR=/root/nightcast-preview
-DATA=$HOME_DIR/threshold
+MAIN=$HOME_DIR/threshold
 OPW=$HOME_DIR/wallet.secret
 PORT=6305
 PROOF=preview-proof
-TEAM=$HOME_DIR/team
-MEMBERS="house-1 house-2 house-3 house-4 op-1"
-export NIGHTCAST_TNET_RECORD=$DATA/preview-stage14.json
+# Shared by every network here: one command at a time on the Preview wallet, one proof at a time.
+WALLET_LOCK=$MAIN/.wallet.lock
+PROOF_LOCK=$HOME_DIR/team/.proof.lock
+PNET="${PNET:-}"
+if [ -z "$PNET" ]; then
+  DATA=$MAIN
+  TEAM=$HOME_DIR/team
+  MEMBERS="${MEMBERS:-house-1 house-2 house-3 house-4 op-1}"
+  export NIGHTCAST_TNET_RECORD=$DATA/preview-stage14.json
+else
+  case "$PNET" in *[!a-z0-9-]*|threshold|team) echo "PNET is a short name of lowercase letters, digits and dashes (not threshold or team)" >&2; exit 2 ;; esac
+  DATA=$HOME_DIR/$PNET
+  TEAM=$DATA/team
+  MEMBERS="${MEMBERS:-$(cat "$DATA/members" 2>/dev/null || echo house-1)}"
+  export NIGHTCAST_TNET_RECORD=$DATA/$PNET.json
+fi
 say() { echo "== $*"; }
 cd "$REPO"
 [ -f network/threshold/check/out-net/contract/index.js ] || { echo "no compiled contract in $REPO: run bash network/threshold/check/run-net.sh there first" >&2; exit 1; }
@@ -69,7 +99,50 @@ case "${1:-}" in
     say "Preview proof server stopped (it stays stopped, after a reboot too, until proof-start)"
     ;;
   keys)
-    node network/threshold/ops/keys.mjs operators --dir "$DATA" --count 5
+    node network/threshold/ops/keys.mjs operators --dir "$DATA" --count "${COUNT:-5}"
+    ;;
+  init)
+    [ -n "$PNET" ] || { echo "init is for a second network: PNET=<name> bash $0 init" >&2; exit 2; }
+    mkdir -p "$DATA" && chmod 700 "$DATA"
+    for f in "$MAIN"/house-*.secret "$MAIN"/pool-*.secret "$MAIN"/pool-list.json; do
+      [ -e "$f" ] || { echo "no $(basename "$f") in $MAIN: the main network's keys aren't where they should be" >&2; exit 1; }
+      cp -n "$f" "$DATA/"
+    done
+    chmod 600 "$DATA"/*.secret
+    node network/threshold/ops/keys.mjs operators --dir "$DATA" --count "${COUNT:-7}"
+    [ -f "$DATA/members" ] || echo house-1 > "$DATA/members"
+    say "$PNET: keys ready in $DATA (house and pools copied from the main network; its own independents)"
+    ;;
+  deploy)
+    [ -n "$PNET" ] || { echo "the main network is deployed already: deploy is for a second one (PNET=<name>)" >&2; exit 2; }
+    [ -f "$DATA/pool-list.json" ] || { echo "not set up yet: PNET=$PNET bash $0 init" >&2; exit 1; }
+    [ -f "$NIGHTCAST_TNET_RECORD" ] && { echo "$PNET is deployed already ($NIGHTCAST_TNET_RECORD)" >&2; exit 1; }
+    proof_up
+    exec 9>"$WALLET_LOCK"
+    flock -n 9 || { echo "another pnet.sh command is using the Preview wallet: wait for it to finish" >&2; exit 1; }
+    node network/threshold/ops/deploy.mjs deploy --network preview --wallet "$OPW" --house "$DATA" --pools "$DATA/pool-list.json" --proof-server-port "$PORT" \
+      --slack "${SLACK:-300}" --answer "${ANSWER:-3000}" --ceremony "${CEREMONY:-9000}" --epoch "${EPOCH:-18000}"
+    ;;
+  launch)
+    [ -n "$PNET" ] || { echo "launch is for a second network (PNET=<name>)" >&2; exit 2; }
+    [ -f "$NIGHTCAST_TNET_RECORD" ] || { echo "not deployed yet: PNET=$PNET bash $0 deploy" >&2; exit 1; }
+    bash "$0" do load-pools register:house-1
+    MEMBERS=house-1 bash "$0" team-setup "${2:-150}"
+    MEMBERS=house-1 bash "$0" team-start
+    say "$PNET launched: house-1 alone. The first epoch it opens is 1 of 1"
+    ;;
+  join)
+    [ -n "$PNET" ] || { echo "join is for a second network (PNET=<name>)" >&2; exit 2; }
+    m="${2:-}"; pool="${3:-}"
+    [[ "$m" =~ ^op-[0-9]+$ && "$pool" =~ ^pool-[0-9]+$ ]] || { echo "usage: PNET=$PNET bash $0 join op-N pool-N [tNIGHT]" >&2; exit 2; }
+    [ -f "$DATA/$m.secret" ] || { echo "no key for $m in $DATA" >&2; exit 1; }
+    grep -qx "$m" "$DATA/members" 2>/dev/null && { echo "$m has joined already" >&2; exit 1; }
+    # TEAM_OK: the members already running act for their own seats, never for this new one.
+    TEAM_OK=1 bash "$0" do "register:$m" "link:$m:$pool"
+    echo "$m" >> "$DATA/members"
+    TEAM_OK=1 MEMBERS="$m" bash "$0" team-setup "${4:-150}"
+    MEMBERS="$m" bash "$0" team-start
+    say "$m joined behind $pool: it counts from the next epoch the network opens (bash $0 status)"
     ;;
   status)
     node network/threshold/ops/ops.mjs status --network preview --proof-server-port "$PORT"
@@ -77,7 +150,7 @@ case "${1:-}" in
   first|do|ask|coins)
     if pgrep -f "pnet-team-loop $TEAM/" >/dev/null && [ "${TEAM_OK:-}" != 1 ]; then echo "the Preview team is running and acts for the same seats: stop it first (bash $0 team-stop), or for a request alone: TEAM_OK=1 bash $0 do request:<tag>" >&2; exit 1; fi
     proof_up
-    exec 9>"$DATA/.wallet.lock"
+    exec 9>"$WALLET_LOCK"
     flock -n 9 || { echo "another pnet.sh command is using the Preview wallet: wait for it to finish (bash $0 log)" >&2; exit 1; }
     patch=$(node deploy/scripts/patch-dust-two-spends.mjs --check 2>&1) || { echo "$patch" >&2; echo "the dust wallet installed here isn't the one the several-DUST-spends option was written for: tell Claude what the line above says" >&2; exit 1; }
     echo "$patch" | grep -Eq 'already there|added to' || { echo "$patch" >&2; echo "the several-DUST-spends option isn't installed: run node deploy/scripts/patch-dust-two-spends.mjs in $REPO" >&2; exit 1; }
@@ -86,7 +159,7 @@ case "${1:-}" in
       ask) set -- do "request:${2:-test}" answer finalise ;;
       coins) set -- do "coins:${2:-3}" ;;
     esac
-    NIGHTCAST_PROOF_LOCK="$TEAM/.proof.lock" NIGHTCAST_DUST_LARGEST_FIRST=1 NIGHTCAST_REGISTER_NEW_NIGHT=1 node network/threshold/ops/ops.mjs do --network preview --wallet "$OPW" --dir "$DATA" --log "$DATA/proofs.jsonl" --proof-server-port "$PORT" --proof-container "$PROOF" "${@:2}"
+    NIGHTCAST_PROOF_LOCK="$PROOF_LOCK" NIGHTCAST_DUST_LARGEST_FIRST=1 NIGHTCAST_REGISTER_NEW_NIGHT=1 node network/threshold/ops/ops.mjs do --network preview --wallet "$OPW" --dir "$DATA" --log "$DATA/proofs.jsonl" --proof-server-port "$PORT" --proof-container "$PROOF" "${@:2}"
     ;;
   bg)
     case "${2:-}" in first|do|ask|coins) ;; *) echo "bg takes one of: first, ask, do, coins" >&2; exit 2 ;; esac
@@ -129,7 +202,7 @@ case "${1:-}" in
       # One process per wallet: a member already running is left as it is.
       if pgrep -f "pnet-team-loop $TEAM/$m\$" >/dev/null || pgrep -f "operator[.]mjs run --home $TEAM/$m " >/dev/null; then echo "$m is running already"; continue; fi
       echo "==== $(date -u '+%Y-%m-%d %H:%M:%S') UTC: started" >> "$TEAM/$m.log"
-      NIGHTCAST_PROOF_LOCK="$TEAM/.proof.lock" nohup bash -c 'for n in $(seq 1 50); do node network/threshold/ops/operator.mjs run --home "$1" --every 120 --claim-at 0.05; code=$?; [ "$code" = 0 ] && exit 0; echo "== ended with code $code: starting again (start $((n + 1)) of 50)"; [ "$code" = 75 ] && sleep 20 || sleep 60; done' pnet-team-loop "$TEAM/$m" >> "$TEAM/$m.log" 2>&1 < /dev/null &
+      NIGHTCAST_PROOF_LOCK="$PROOF_LOCK" nohup bash -c 'for n in $(seq 1 50); do node network/threshold/ops/operator.mjs run --home "$1" --every 120 --claim-at 0.05; code=$?; [ "$code" = 0 ] && exit 0; echo "== ended with code $code: starting again (start $((n + 1)) of 50)"; [ "$code" = 75 ] && sleep 20 || sleep 60; done' pnet-team-loop "$TEAM/$m" >> "$TEAM/$m.log" 2>&1 < /dev/null &
       started="$started $m"
     done
     sleep 5
