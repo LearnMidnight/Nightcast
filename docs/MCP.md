@@ -6,7 +6,7 @@
 |---|---|---|
 | `nightcast_about` | What Nightcast is, how to make a draw fair, and its limits | No |
 | `nightcast_list_fingerprint` | The fingerprint of a list, to fix it before the draw | No |
-| `nightcast_request_random` | Ask the oracle for a value, bound to a purpose and a seed | **Yes** (the server's) |
+| `nightcast_request_random` | Ask the oracle for a value, bound to a purpose and a seed | **Yes**: the server's on your own computer, the caller's own on a hosted server |
 | `nightcast_check_request` | A request's status and answer, with the public checks | No |
 | `nightcast_derive` | Turn an answer into an integer, a winner, several winners, an order, dice, a weighted pick or raw words | No |
 
@@ -18,7 +18,7 @@ A fair draw takes four calls:
 
 Anyone can repeat steps 3 and 4 and get the same winner. The id check (with purpose and seed) shows the list was fixed before the answer existed.
 
-**Test network only.** It runs against the Preprod deployment (`deployments/preprod.json`). The values are real randomness, but tNIGHT has no value, and Nightcast is unaudited. Each request costs the server's wallet the deployment's fee (0.1 tNIGHT on Preprod), which goes to the oracle.
+**Test network only.** It runs against the Preprod deployment (`deployments/preprod.json`). The values are real randomness, but tNIGHT has no value, and Nightcast is unaudited. Each request costs the deployment's fee (0.1 tNIGHT on Preprod), which goes to the oracle: on your own computer your server's wallet pays it, and on a hosted server each caller pays its own ([caller-pays](CALLER-PAYS.md)).
 
 ## On your own computer (stdio)
 
@@ -52,21 +52,37 @@ To make requests too, add a wallet with tNIGHT and a requester secret:
 
 ## Hosting it for agents anywhere (HTTP)
 
+A hosted server holds no wallet: each caller pays for its own requests from its own Midnight wallet ([CALLER-PAYS.md](CALLER-PAYS.md)). The server needs a requester secret, which keeps each payer's request ids apart and moves no money, and a proof server, to prove the requests it prepares.
+
 ```bash
-./nightcast mcp --network preprod --http 127.0.0.1:6350 --trust-proxy \
-  --wallet ~/nightcast-secrets/mcp-wallet.secret --requester ~/nightcast-secrets/mcp-requester.secret \
-  --proof-server-port 6300
+./nightcast mcp --network preprod --http 127.0.0.1:6350 --proxy-hops 1 \
+  --requester ~/nightcast-secrets/mcp-requester.secret --proof-server-port 6300
 ```
 
-- **The address:** `POST /mcp` takes one JSON-RPC message and answers with JSON (MCP's Streamable HTTP transport, without sessions or event streams). `GET /health` reports `{ ok, network, contract, canRequest, version }`, how many times the contract has been read (`stateReads`), the day's requests to Blockfrost (`blockfrost`) and, once the wallet is open, its `address` and `night` balance.
+Without `--requester` it is read-only: checks and derives only.
+
+### Making a request on a hosted server
+
+1. Call `nightcast_request_random` with `purpose`, your `seed` (for a fair draw, the list fingerprint) and `refund_address`, your own `mn_addr_...` on the network. It answers with the request id, the deadline, the fee, a time to send it before, the ledger era and the transaction: proven, unsealed, in hex. Nothing is on chain yet and nothing is paid.
+2. Your wallet checks the transaction, balances it (adding the fee in NIGHT and the network fee in DUST), signs it and sends it:
+   - with the Midnight DApp connector (Lace): `balanceUnsealedTransaction(tx)`, then `submitTransaction(...)` with what it returns. Check what the wallet shows: one Nightcast `request` call, the deployment's fee, nothing else;
+   - on the command line: `./nightcast pay --network preprod --wallet <file> --era <era> --seed <seed> --tx <hex or @file>`. It checks the transaction against your copy of `deployments/preprod.json` (one `request` call on the contract, exactly the fee, a missed request refunded to your wallet or `--refund-to`, your seed) and shows what it would pay; add `--confirm` to pay and send.
+3. Publish the id, then follow it with `nightcast_check_request` as usual. If the oracle misses the deadline, anyone can mark the request expired, and the contract pays the fee and the request's collateral to your refund address.
+
+The same call within the same minute gets the same transaction back without proving again, so a retry is free.
+
+### Running it
+
+- **The address:** `POST /mcp` takes one JSON-RPC message and answers with JSON (MCP's Streamable HTTP transport, without sessions or event streams). `GET /health` reports `{ ok, network, contract, canRequest, payment, version }` (`payment` is `caller`, `server` or `none`), how many times the contract has been read (`stateReads`), the day's requests to Blockfrost (`blockfrost`) and, on a private server with a wallet, the wallet's `address` and `night` balance.
 - **Checks share one read.** Every `nightcast_check_request` within 15 seconds is answered from one read of the contract (`NIGHTCAST_STATE_CACHE_SECS`; 0 turns it off), so an answer can show up to 15 seconds late. It keeps a busy server inside a Blockfrost project's daily request limit ([Preprod guide, step 8](preprod-guide.md#8-get-a-blockfrost-project-id)).
-- **Limits:**
-  - requests: 6 an hour per client (`--per-hour`) and 200 a day in all (`--per-day`), because each one is a transaction paid from the server's wallet;
+- **Limits:** they share the server's time and proof server fairly; no limit protects money, because the server spends none.
+  - prepared requests: 30 an hour per client (`--prepares-per-hour`); a retry within the minute, a failed proof or a busy answer doesn't count;
+  - proofs: 2 at once and 8 waiting; beyond that a caller is told the server is busy;
   - 60 calls a minute per client;
   - 20 calls being answered at once;
   - 64 kB per message.
 - **Origins:** browser pages on other sites are refused. `--origins https://a.example,https://b.example` allows some. Agents and AI apps send no Origin header and are always allowed.
-- **Behind a proxy:** bind to `127.0.0.1` and put a TLS proxy in front. `--trust-proxy` makes the limits apply per real client (`X-Forwarded-For`). Only use it behind your own proxy. For Caddy:
+- **Behind a proxy:** bind to `127.0.0.1` and put a TLS proxy in front. `--proxy-hops <n>` says how many proxies of yours stand in front (usually 1; `--trust-proxy` is the same as `--proxy-hops 1`), and the client for the limits is the address the outermost of them saw, from the end of `X-Forwarded-For`. IPv6 clients count per /64. Without it, every call counts against the proxy's address. For Caddy:
 
   ```
   handle /nightcast/* {
@@ -75,7 +91,7 @@ To make requests too, add a wallet with tNIGHT and a requester secret:
   }
   ```
 
-- **Restarts:** a long-running wallet can stop following the chain after a dropped connection, and its fees are then refused (node error 170) or can't be paid because its coins stay booked. The HTTP server exits with code 75 when the wallet's sync hasn't moved for 20 minutes, after three requests in a row are refused for a stale fee, when the wallet looks stuck in one of those ways, or when Blockfrost refuses the project for its request limit (the restarted server then waits until Blockfrost lets it back in). Run it under systemd with `Restart=always`:
+- **Restarts:** the server keeps nothing between runs that a restart could lose: a prepared request stays valid for its caller to send. It exits with code 75 when Blockfrost refuses the project for its request limit (the restarted server then waits until Blockfrost lets it back in), and a private server with a wallet also when the wallet stops following the chain. Run it under systemd with `Restart=always`:
 
   ```ini
   [Unit]
@@ -84,7 +100,7 @@ To make requests too, add a wallet with tNIGHT and a requester secret:
 
   [Service]
   WorkingDirectory=/root/Nightcast
-  ExecStart=/root/Nightcast/nightcast mcp --network preprod --http 127.0.0.1:6350 --trust-proxy --wallet /root/nightcast-secrets/mcp-wallet.secret --requester /root/nightcast-secrets/mcp-requester.secret --proof-server-port 6300
+  ExecStart=/root/Nightcast/nightcast mcp --network preprod --http 127.0.0.1:6350 --proxy-hops 1 --requester /root/nightcast-secrets/mcp-requester.secret --proof-server-port 6300
   Restart=always
   RestartSec=10
 
@@ -94,15 +110,18 @@ To make requests too, add a wallet with tNIGHT and a requester secret:
 
 **Someone has to answer.** Requests are answered by the Nightcast oracle (`./nightcast oracle`) for the deployment's published key. A hosted MCP server is only useful while that oracle is running too.
 
-**Use separate wallets.** The MCP server's wallet must not be used by any other program at the same time (the oracle, a keeper), or they spend the same coins and one gets stuck.
+**A private server paid by its own wallet.** For programs on the same machine only, such as a site's own back end, `--wallet` with `--http` makes requests from that wallet, as over stdio, with the request limits `--per-hour` (default 6 per client) and `--per-day` (200 in all). It is accepted only on a loopback address (`127.0.0.1`) with no proxy in front; a server others can reach lets each caller pay.
+
+**Use separate wallets.** A server's wallet must not be used by any other program at the same time (the oracle, a keeper), or they spend the same coins and one gets stuck.
 
 ## What a hosted server can and can't do
 
 - **It can't choose the answer.** The answer is fixed by the purpose, the seed and the oracle's key, and the network checks the oracle's proof. With your own seed (a list fingerprint), the server can't steer anything; without one, it picks a random seed for you. Either way it doesn't know the answer in advance, unless it also holds the oracle's secret.
-- **It can refuse to submit, or run out of requests.** You'll see it at once: `nightcast_request_random` returns an error, or `nightcast_check_request` finds no request.
+- **It can refuse to prepare a request.** You'll see it at once, and you've paid nothing: on a hosted server nothing is paid until your own wallet sends the transaction.
+- **It can't make your wallet pay more.** Check the transaction before signing (`./nightcast pay` does): one `request` call on the contract in your copy of the deployment record, exactly its fee, refunding a miss to you, with your seed.
 - **Everything is public:** purpose, seed, id and output. Never put secrets in them.
-- **All requests come from one requester.** If two agents ask with the same purpose and seed, they get the same request id, and so the same answer. Use a purpose that names your draw.
+- **Ids are per payer on a hosted server.** Each refund address gets its own request ids, so two agents asking with the same purpose and seed get separate requests. On your own computer all requests come from your one requester. Either way, use a purpose that names your draw.
 
-## Payment (later)
+## Payment
 
-Issue [#56](https://github.com/LearnMidnight/Nightcast/issues/56) suggests charging the caller per request (x402). The contract has had request fees since v1, paid by the server's wallet; passing that cost on to the agent waits for a way to pay on Midnight. For now a hosted server is free to call and limited by the counts above.
+Issue [#56](https://github.com/LearnMidnight/Nightcast/issues/56) asked for hosted servers to charge each caller. A hosted server now prepares each request and the caller's own wallet pays the fee to the contract in the same transaction; the server holds no wallet. [CALLER-PAYS.md](CALLER-PAYS.md) has the design, the alternatives considered and the checks.

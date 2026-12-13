@@ -11,7 +11,9 @@ import { type Fingerprints, localFingerprints } from '../fingerprints.js';
 import { compiledNightcast, NIGHTCAST_PRIVATE_STATE_ID, type NightcastProviders, readContractState } from '../network.js';
 import type { DeploymentRecord } from '../record.js';
 import { cachedReader, stateCacheSecs } from '../state-cache.js';
-import type { RandomnessBackend } from './tools.js';
+import { MidnightBech32m, UnshieldedAddress } from '@midnightntwrk/wallet-sdk-address-format';
+import { payerSecret } from './caller-pays.js';
+import type { Prepared, RandomnessBackend } from './tools.js';
 
 const localOrNone = (): Fingerprints | undefined => {
   try {
@@ -112,4 +114,45 @@ export const midnightBackend = (
     now: () => Date.now() / 1000,
     stateReads: readState.reads,
   };
+};
+
+/**
+ * A hosted server's backend where each caller pays (docs/CALLER-PAYS.md): `read` and the checks as in
+ * `midnightBackend` without a requester, plus `prepare`, which builds and proves a request for the caller's
+ * own wallet to balance and send. No wallet: the server never pays a fee.
+ */
+export const callerPaysBackend = (
+  readOnly: RandomnessBackend,
+  o: {
+    /** The server's requester secret: each payer's secret is derived from it and the payer's refund address. */
+    serverSecret: Uint8Array;
+    /** The wallet network id addresses are checked against (`mn_addr_preprod1...` on Preprod). */
+    walletNetworkId: string;
+    /** Builds and proves one request under a payer's secret (mcp/prepare.ts). */
+    prepare: (requesterSecret: Uint8Array, call: { tag: Uint8Array; seed: Uint8Array; deadline: bigint; refundTo: Uint8Array }, ttlSeconds: number) => Promise<Prepared>;
+    log?: (line: string) => void;
+  },
+): RandomnessBackend => {
+  const deployment = { bytes: encodeContractAddress(readOnly.contractAddress) };
+  return {
+    ...readOnly,
+    canRequest: true,
+    payment: 'caller',
+    refundAddress: (text) => refundAddressBytes(text, o.walletNetworkId),
+    idForPayer: (refundTo, tag, seed) => pureCircuits.requestId(deployment, pureCircuits.requesterCommitmentOf(payerSecret(o.serverSecret, refundTo)), tag, seed),
+    async prepare(call, ttlSeconds) {
+      const startedAt = Date.now();
+      const id = Buffer.from(pureCircuits.requestId(deployment, pureCircuits.requesterCommitmentOf(payerSecret(o.serverSecret, call.refundTo)), call.tag, call.seed)).toString('hex');
+      const tx = await o.prepare(payerSecret(o.serverSecret, call.refundTo), call, ttlSeconds);
+      o.log?.(`prepared request ${id} for its caller to pay (${tx.bytes.length} bytes, proven in ${Math.round((Date.now() - startedAt) / 1000)} s)`);
+      return tx;
+    },
+  };
+};
+
+/** An unshielded address (`mn_addr_...`) of the network with this wallet network id, as the 32 bytes contracts pay to. */
+export const refundAddressBytes = (text: string, walletNetworkId: string): Uint8Array => {
+  const parsed = MidnightBech32m.parse(text.trim());
+  if (parsed.type !== 'addr') throw new Error(`it is a ${parsed.type} address, not an unshielded wallet address`);
+  return Uint8Array.from(parsed.decode(UnshieldedAddress, walletNetworkId as never).data);
 };

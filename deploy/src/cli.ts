@@ -34,6 +34,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { LedgerTransaction } from '@midnight-ntwrk/midnight-js/types';
 import { MidnightBech32m } from '@midnightntwrk/wallet-sdk-address-format';
 import { fromHex, oraclePublicKey, parseOracleSecretKey, pureCircuits, Status, toHex } from '@nightcast/contract';
 import { drawStarfall } from '@nightcast/sdk';
@@ -53,6 +54,7 @@ import {
   type Network,
   NETWORKS,
   nightcastProviders,
+  prepareProviders,
   nightIn,
   pendingNightIn,
   openWallet,
@@ -72,9 +74,12 @@ import { failureText, walletStateFile } from './wallet.js';
 import { sendLanded, sendPlan } from './wallet-send.js';
 import { currentCommit, type DeploymentRecord, readRecord, recordPath, writeRecord } from './record.js';
 import { checkRequest } from './check.js';
-import { midnightBackend } from './mcp/backend.js';
+import { callerPaysBackend, midnightBackend } from './mcp/backend.js';
+import { prepareRequestTx } from './mcp/prepare.js';
+import { checkPreparedRequest, isPreparedEra } from './mcp/prepared-tx.js';
 import { FeeGate, feeCoinsOf, mcpParallelFromEnv } from './mcp/gate.js';
 import { type McpMode, RESTART, runMcp, Watchdog } from './mcp/serve.js';
+import { privateHttp } from './mcp/http.js';
 import { describeFeeCoins, freeDustCoins, healthOptions, minutesFromEnv, noticingFailures, oracleSpeedFromEnv, parallelFromEnv, WalletHealth } from './wallet-health.js';
 import { meter, overLimitReason } from './blockfrost-meter.js';
 import { OracleTally, upkeepConfig, upkeepWanted } from './upkeep.js';
@@ -120,10 +125,18 @@ const USAGE = `usage:
                            (add n slots to the oracle's bond: each is the collateral of one request)
   ./nightcast bond withdraw --network <network> --slots <n> --oracle <oracle secret file> --wallet <file> [--proof-server-port <port>]
                            (the oracle takes n free slots back, to its payout; slots held by pending requests stay)
-  ./nightcast mcp          --network <network> [--wallet <file> --requester <requester secret file>]
-                           [--http <host:port> [--trust-proxy] [--origins <a,b>]] [--per-hour 6] [--per-day 200] [--proof-server-port <port>]
-                           (an MCP server for AI agents: check requests and derive results; with a wallet and requester,
-                           also make requests. Over stdio by default; --http to host it. See docs/MCP.md)
+  ./nightcast mcp          --network <network> [--requester <requester secret file> [--wallet <file>]]
+                           [--http <host:port> [--proxy-hops <n>] [--origins <a,b>]] [--per-hour 6] [--per-day 200]
+                           [--prepares-per-hour 30] [--proof-server-port <port>]
+                           (an MCP server for AI agents: check requests and derive results. Over stdio by default, with
+                           a wallet and requester it also makes requests, paid by that wallet. With --http and a requester
+                           but no wallet, each caller pays its own request from its own wallet (docs/CALLER-PAYS.md);
+                           --wallet with --http is only for a private server on a loopback address. See docs/MCP.md)
+  ./nightcast pay          --network <network> --wallet <file> --era <v8|v9> --tx <hex or @file> [--seed <64 hex>]
+                           [--refund-to <mn_addr_...>] [--confirm] [--proof-server-port <port>]
+                           (pay and send a request a hosted Nightcast MCP server prepared for you. It first checks the
+                           transaction is only Nightcast's request, for its fee, refunding a miss to this wallet or
+                           --refund-to, with your seed if given. Without --confirm it only shows what it would pay)
 
 Deploy takes --fee <NIGHT> (what each request pays the oracle) and --collateral <NIGHT> (how much
 of the oracle's bond each request sets aside, paid to the requester if it expires); both default
@@ -252,6 +265,20 @@ const networkArg = (value: string | undefined): Network => {
 };
 
 const portArg = (value: string | undefined): number | undefined => (value ? Number.parseInt(value, 10) : undefined);
+
+/** A whole number of at least 1, from a flag. */
+const countArg = (value: string, name: string): number => {
+  if (!/^\d+$/.test(value.trim()) || Number(value) < 1) throw new Error(`${name} takes a whole number of at least 1`);
+  return Number(value);
+};
+
+/** How many proxies in front of an HTTP server add to X-Forwarded-For: --proxy-hops <n>, or --trust-proxy for one. */
+const proxyHopsArg = (hops: string | undefined, trustProxy: boolean | undefined): number => {
+  if (hops === undefined) return trustProxy ? 1 : 0;
+  if (!/^\d+$/.test(hops.trim()) || Number(hops) > 10) throw new Error('--proxy-hops takes a whole number from 0 to 10');
+  if (trustProxy && Number(hops) !== 1) throw new Error('--trust-proxy means --proxy-hops 1: give one or the other');
+  return Number(hops);
+};
 
 const withSession = async <T>(
   network: Network,
@@ -384,6 +411,11 @@ const main = async (argv: string[]): Promise<number> => {
       payout: { type: 'string' },
       slots: { type: 'string' },
       'trust-proxy': { type: 'boolean', default: false },
+      'proxy-hops': { type: 'string' },
+      'prepares-per-hour': { type: 'string' },
+      era: { type: 'string' },
+      tx: { type: 'string' },
+      'refund-to': { type: 'string' },
       origins: { type: 'string' },
       'per-hour': { type: 'string' },
       'per-day': { type: 'string' },
@@ -819,6 +851,69 @@ const main = async (argv: string[]): Promise<number> => {
       });
     }
 
+    case 'pay': {
+      // Pays and sends a request a hosted Nightcast MCP server prepared (docs/CALLER-PAYS.md): checks that it
+      // is only Nightcast's request call, paying Nightcast's fee and refunding a miss to this wallet (or
+      // --refund-to), then this wallet balances, signs and sends it.
+      const usage =
+        './nightcast pay --network <network> --wallet <file> --era <v8|v9> --tx <hex or @file> [--seed <64 hex>] [--refund-to <mn_addr_...>] [--confirm] [--proof-server-port <port>]';
+      const network = networkArg(values.network);
+      const seed = walletSeed(values.wallet);
+      if (!seed || !values.era || !values.tx) throw new Error(usage);
+      const era = values.era.trim();
+      if (!isPreparedEra(era)) throw new Error('--era takes the ledger era the server gave with the transaction: v8 or v9');
+      const text = values.tx.startsWith('@') ? readFileSync(values.tx.slice(1), 'utf8') : values.tx;
+      const hex = text.trim().replace(/^0x/, '');
+      if (!/^([0-9a-fA-F]{2})+$/.test(hex)) throw new Error('--tx takes the transaction as hex (or @file holding it)');
+      const bytes = fromHex(hex);
+      if (values.seed !== undefined && !/^(0x)?[0-9a-fA-F]{64}$/.test(values.seed.trim())) throw new Error('--seed takes 64 hex characters');
+      const requestSeed = values.seed === undefined ? undefined : fromHex(values.seed.trim().replace(/^0x/, ''));
+      const record = readRecord(network);
+      const requestFee = BigInt(record.parameters.requestFee ?? '0');
+      const expect = { contractAddress: record.contractAddress, requestFee, ...(requestSeed ? { seed: requestSeed } : {}) };
+      const refuse = (problems: string[]) => {
+        if (problems.length > 0) throw new Error(`Not paying this transaction: ${problems.join('; ')}.`);
+      };
+      // Before any wallet opens: what this transaction does must be exactly a request to this network's contract.
+      refuse(checkPreparedRequest(era, bytes, expect));
+      return withSession(network, portArg(values['proof-server-port']), async (session) => {
+        const refundText = values['refund-to']?.trim();
+        if (refundText) {
+          try {
+            checkNightAddress(refundText, session.config.walletNetworkId);
+          } catch (err) {
+            throw new Error(`--refund-to ${refundText} is not a NIGHT address (mn_addr_...) on ${network}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        const wallet = await openWallet(session, walletOptions(network, seed));
+        try {
+          const refundTo = refundText ? parseUserAddress(refundText) : walletBytes(wallet);
+          // And a missed request must be refunded to this wallet (or the address given).
+          refuse(checkPreparedRequest(era, bytes, { ...expect, refundTo }));
+          process.stdout.write(
+            `Contract: ${record.contractAddress} (Nightcast on ${network})\n` +
+              `Call:     request (nothing else is in the transaction)\n` +
+              `Fee:      ${formatNight(requestFee)} NIGHT from this wallet, plus the network fee in DUST\n` +
+              `Refund:   ${refundText ?? walletAddress(wallet)}, if the oracle misses the deadline\n`,
+          );
+          if (!values.confirm) {
+            process.stdout.write('Nothing was paid or sent. Run it again with --confirm to pay from this wallet and send it.\n');
+            return 0;
+          }
+          const before = await walletBalances(wallet);
+          if (before.night < requestFee) throw new Error(`this wallet holds ${formatNight(before.night)} NIGHT; the request needs ${formatNight(requestFee)}`);
+          if (before.dustCoins < 1) throw new Error('the wallet has no DUST coin free to pay the network fee with: try again in a few minutes');
+          const unbound = LedgerTransaction.fromBytes(era, 'Unbound', bytes) as unknown as Parameters<typeof wallet.balanceTx>[0];
+          const finalized = await wallet.balanceTx(unbound);
+          const txId = await wallet.submitTx(finalized);
+          process.stdout.write(`Sent: transaction ${txId}\nFollow the request with ./nightcast check --network ${network} --id <the request id the server gave>\n`);
+          return 0;
+        } finally {
+          await wallet.stop().catch(() => undefined);
+        }
+      });
+    }
+
     case 'mcp': {
       const network = networkArg(values.network);
       const record = readRecord(network);
@@ -832,11 +927,12 @@ const main = async (argv: string[]): Promise<number> => {
       else {
         const m = /^(.+):(\d+)$/.exec(values.http!);
         if (!m) throw new Error('--http takes host:port, e.g. 127.0.0.1:6350');
-        mode = { kind: 'http', host: m[1], port: Number(m[2]), trustProxy: values['trust-proxy'] ?? false, origins: values.origins?.split(',').map((x) => x.trim()).filter(Boolean) ?? [] };
+        mode = { kind: 'http', host: m[1], port: Number(m[2]), proxyHops: proxyHopsArg(values['proxy-hops'], values['trust-proxy']), origins: values.origins?.split(',').map((x) => x.trim()).filter(Boolean) ?? [] };
       }
       const limits = {
-        ...(values['per-hour'] ? { requestsPerClientHour: Number(values['per-hour']) } : {}),
-        ...(values['per-day'] ? { requestsPerDay: Number(values['per-day']) } : {}),
+        ...(values['per-hour'] ? { requestsPerClientHour: countArg(values['per-hour'], '--per-hour') } : {}),
+        ...(values['per-day'] ? { requestsPerDay: countArg(values['per-day'], '--per-day') } : {}),
+        ...(values['prepares-per-hour'] ? { preparesPerClientHour: countArg(values['prepares-per-hour'], '--prepares-per-hour') } : {}),
       };
       if (!values.requester) {
         if (values.wallet) throw new Error('--wallet needs --requester (the requester secret the requests are made with)');
@@ -846,6 +942,34 @@ const main = async (argv: string[]): Promise<number> => {
       const requesterFile = readKeyFile(values.requester, 'requester');
       if (!requesterFile.secret) throw new Error(`${values.requester} has no secret`);
       const secret = fromHex(requesterFile.secret);
+      if (mode.kind === 'http' && !values.wallet) {
+        // A hosted server: each caller's own wallet pays its request (docs/CALLER-PAYS.md). The server holds
+        // no wallet and pays nothing; it proves each request and the caller balances, signs and sends it.
+        const httpMode = mode;
+        return withSession(network, portArg(values['proof-server-port']), async (session) => {
+          const providers = prepareProviders(session);
+          const requestFee = BigInt(record.parameters.requestFee ?? '0');
+          const backend = callerPaysBackend(midnightBackend(network, record, providers.publicDataProvider), {
+            serverSecret: secret,
+            walletNetworkId: session.config.walletNetworkId,
+            prepare: async (requesterSecret, call, ttl) => {
+              const tx = await prepareRequestTx(providers, record.contractAddress, requesterSecret, call, ttl);
+              // The same check a caller's wallet runs (./nightcast pay): never hand out a transaction that fails it.
+              const problems = checkPreparedRequest(tx.era, tx.bytes, { contractAddress: record.contractAddress, requestFee, refundTo: call.refundTo, seed: call.seed });
+              if (problems.length > 0) throw new Error(`the prepared transaction failed its own check: ${problems.join('; ')}`);
+              return tx;
+            },
+            log: (line) => session.logger.info(line),
+          });
+          return runMcp({ backend, mode: httpMode, logger: session.logger, limits, restartWhen: () => overLimitReason(), usage: () => meter.usage() });
+        }, { service: true });
+      }
+      if (mode.kind === 'http' && !privateHttp(mode)) {
+        throw new Error(
+          '--wallet on an HTTP server is only for a private server on this machine (a loopback --http address such as 127.0.0.1, with no --proxy-hops).\n' +
+            'A server others can reach lets each caller pay from their own wallet: run it without --wallet (docs/CALLER-PAYS.md).',
+        );
+      }
       return withSession(network, portArg(values['proof-server-port']), async (session) => {
         const watchdog = new Watchdog(20, Date.now, healthOptions());
         // Serve straight away; the wallet opens in the background (minutes).

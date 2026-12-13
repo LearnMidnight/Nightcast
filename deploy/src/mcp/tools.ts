@@ -14,7 +14,11 @@ import { webcrypto } from 'node:crypto';
 import { type Request, Status } from '@nightcast/contract';
 import { listCommitment, pick, pickMany, randomInt, randomWords, rollDice, shuffle, weightedPick } from '@nightcast/sdk';
 import type { Check } from '../verify.js';
+import { ProverGate, TtlCache } from './caller-pays.js';
 import type { CallContext, Tool, ToolText } from './rpc.js';
+
+/** A request built and proven for the caller's wallet to pay and send (caller-pays, docs/CALLER-PAYS.md). */
+export type Prepared = { era: string; bytes: Uint8Array };
 
 export const MCP_VERSION = '0.1.0';
 
@@ -39,8 +43,20 @@ export interface RandomnessBackend {
   /** What each request pays the oracle, and how much of its bond each sets aside (NIGHT atoms; 0 for v0 contracts). */
   requestFee?: bigint;
   collateralPerRequest?: bigint;
-  /** Whether this server can make requests (it has a wallet and a requester secret). */
+  /** Whether this server can make requests (it has a wallet and a requester secret, or prepares them for callers to pay). */
   canRequest: boolean;
+  /**
+   * Who pays for a request. "server": this server's own wallet sends it (on your own computer, over stdio).
+   * "caller": the server builds and proves it, and each caller's own wallet pays the fee and sends it
+   * (a hosted server, docs/CALLER-PAYS.md). Default "server".
+   */
+  payment?: 'server' | 'caller';
+  /** Caller-pays: a refund address (`mn_addr_...` of this network) as its 32 bytes; throws with the reason when it isn't one. */
+  refundAddress?(text: string): Uint8Array;
+  /** Caller-pays: the id the request will have when paid with this refund address. */
+  idForPayer?(refundTo: Uint8Array, tag: Uint8Array, seed: Uint8Array): Uint8Array;
+  /** Caller-pays: build and prove the request, valid for `ttlSeconds`, for the caller's wallet to balance and send. */
+  prepare?(call: { tag: Uint8Array; seed: Uint8Array; deadline: bigint; refundTo: Uint8Array }, ttlSeconds: number): Promise<Prepared>;
   /** Why requests can't be made just now (the wallet is still opening, say), or undefined when they can. */
   notReady?(): string | undefined;
   /** The id a request with this tag and seed will have (it depends only on the contract, this server's requester, tag and seed). */
@@ -61,15 +77,31 @@ export interface RandomnessBackend {
 }
 
 export type Limits = {
-  /** Requests one client may make in an hour (default 6). */
+  /** Requests one client may make in an hour, paid by this server's wallet (default 6). */
   requestsPerClientHour: number;
-  /** Requests this server makes in a day, all clients together (default 200). */
+  /** Requests this server's wallet makes in a day, all clients together (default 200). */
   requestsPerDay: number;
   /** How long request_random waits for its transaction before answering "submitting" (default 40 s). */
   answerWithinMs: number;
+  /** Caller-pays: requests one client may have prepared in an hour (default 30). A retry within the minute is free. */
+  preparesPerClientHour: number;
+  /** Caller-pays: proofs made at once (default 2). */
+  proofsAtOnce: number;
+  /** Caller-pays: prepares waiting for a proof slot before others are told the server is busy (default 8). */
+  proofQueue: number;
+  /** Caller-pays: the longest a prepared request stays valid, in seconds (default 3600). */
+  preparedTtlSecs: number;
 };
 
-export const DEFAULT_LIMITS: Limits = { requestsPerClientHour: 6, requestsPerDay: 200, answerWithinMs: 40_000 };
+export const DEFAULT_LIMITS: Limits = {
+  requestsPerClientHour: 6,
+  requestsPerDay: 200,
+  answerWithinMs: 40_000,
+  preparesPerClientHour: 30,
+  proofsAtOnce: 2,
+  proofQueue: 8,
+  preparedTtlSecs: 3600,
+};
 
 export const INSTRUCTIONS =
   'Nightcast gives verifiable random values on Midnight (currently the Preprod test network). ' +
@@ -81,18 +113,31 @@ export const INSTRUCTIONS =
 
 type Pending = { state: 'submitting' } | { state: 'submitted'; txId: string } | { state: 'failed'; reason: string };
 
-/** Sliding-window counters for the request limits. */
-class Counter {
+/** Sliding-window counters for the request limits, holding at most `max` keys (least recently used out first). */
+export class Counter {
   private readonly times = new Map<string, number[]>();
+  constructor(private readonly max = 10_000) {}
   count(key: string, windowMs: number, now: number): number {
     const kept = (this.times.get(key) ?? []).filter((t) => t > now - windowMs);
-    this.times.set(key, kept);
+    this.times.delete(key);
+    if (kept.length > 0) this.times.set(key, kept);
     return kept.length;
   }
   add(key: string, now: number): void {
     const list = this.times.get(key) ?? [];
     list.push(now);
+    this.times.delete(key);
     this.times.set(key, list);
+    while (this.times.size > this.max) this.times.delete(this.times.keys().next().value!);
+  }
+  /** Takes back one `add` made at `at` (a reservation that came to nothing). */
+  undo(key: string, at: number): void {
+    const list = this.times.get(key);
+    const i = list?.lastIndexOf(at) ?? -1;
+    if (list && i >= 0) list.splice(i, 1);
+  }
+  get size(): number {
+    return this.times.size;
   }
 }
 
@@ -132,6 +177,11 @@ export const nightcastTools = (backend: RandomnessBackend, limits: Partial<Limit
   const L = { ...DEFAULT_LIMITS, ...limits };
   const pending = new Map<string, Pending>();
   const counter = new Counter();
+  const callerPays = backend.payment === 'caller';
+  if (callerPays && (!backend.prepare || !backend.refundAddress || !backend.idForPayer)) throw new Error('a caller-pays backend needs prepare, refundAddress and idForPayer');
+  const prover = new ProverGate(L.proofsAtOnce, L.proofQueue);
+  /** Caller-pays: prepared requests by id and deadline, so a retry within the minute costs no second proof. */
+  const prepared = new TtlCache<Prepared>(256, clock);
   // One request at a time unless the backend schedules its own sends: one wallet must not spend the same coins twice.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(f: () => Promise<T>): Promise<T> => {
@@ -156,7 +206,9 @@ export const nightcastTools = (backend: RandomnessBackend, limits: Partial<Limit
         '',
         'A fair draw, step by step:',
         '1. Fix the list of entries. nightcast_list_fingerprint gives its fingerprint.',
-        '2. nightcast_request_random with a purpose (e.g. "raffle-2026-11-06") and the fingerprint as the seed. Publish the list and the request id now, before the answer exists.',
+        callerPays
+          ? '2. nightcast_request_random with a purpose (e.g. "raffle-2026-11-06"), the fingerprint as the seed and your refund address; your wallet pays and sends the transaction it returns. Publish the list and the request id now, before the answer exists.'
+          : '2. nightcast_request_random with a purpose (e.g. "raffle-2026-11-06") and the fingerprint as the seed. Publish the list and the request id now, before the answer exists.',
         '3. Poll nightcast_check_request with the id until it is fulfilled (usually 1-3 minutes).',
         '4. nightcast_derive with the output, kind "pick" (or pick_many, shuffle...) and the same list, in the same order.',
         'Anyone can repeat steps 3 and 4 and get the same winner; the id check (with purpose and seed) shows the list was fixed first.',
@@ -169,9 +221,12 @@ export const nightcastTools = (backend: RandomnessBackend, limits: Partial<Limit
           ? `- Each request pays the oracle ${night(backend.requestFee ?? 0n)} NIGHT, and sets aside ${night(backend.collateralPerRequest ?? 0n)} NIGHT of the oracle's bond. ` +
             "If the oracle doesn't answer in time, both go to the request's refund address once anyone marks it expired. A request is refused when the oracle's bond is too small."
           : '- Requests are free on this deployment, and the oracle has no bond at stake.',
-        backend.canRequest
-          ? `- This server makes requests from its own wallet: at most ${L.requestsPerClientHour} an hour for you, ${L.requestsPerDay} a day in all.`
-          : '- This server has no wallet, so it cannot make requests; it can still check requests and derive results.',
+        callerPays
+          ? `- You pay for your own requests: nightcast_request_random prepares the transaction and your Midnight wallet pays the fee and sends it. ` +
+            `This server holds no wallet. At most ${L.preparesPerClientHour} prepared requests an hour for you.`
+          : backend.canRequest
+            ? `- This server makes requests from its own wallet: at most ${L.requestsPerClientHour} an hour for you, ${L.requestsPerDay} a day in all.`
+            : '- This server has no wallet, so it cannot make requests; it can still check requests and derive results.',
         '',
         'More: https://github.com/LearnMidnight/Nightcast/blob/main/docs/GUIDE.md',
       ]),
@@ -265,6 +320,106 @@ export const nightcastTools = (backend: RandomnessBackend, limits: Partial<Limit
     },
   };
 
+  const callerRequest: Tool = {
+    name: 'nightcast_request_random',
+    title: 'Prepare a random-value request for your wallet to pay',
+    description:
+      'Prepare a request to the Nightcast oracle for a random value, bound to a purpose and a seed (for a fair draw, the list fingerprint). ' +
+      'You pay the request fee yourself: this returns the request id and a proven, unsealed transaction, which your own Midnight wallet ' +
+      'balances (adding the fee in NIGHT and the network fee in DUST), signs and submits. This server pays nothing and holds no wallet. ' +
+      'If the oracle misses the deadline, the contract refunds the fee to your refund address. Then call nightcast_check_request. Purpose and seed are public.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        purpose: { type: 'string', maxLength: 32, description: 'What the value is for, at most 32 bytes, e.g. "raffle-2026-11-06". Public.' },
+        refund_address: { type: 'string', maxLength: 200, description: 'Your unshielded address on this network (mn_addr_...): the fee comes back here if the oracle misses the deadline. Usually the wallet that pays.' },
+        seed: { type: 'string', pattern: '^(0x)?[0-9a-fA-F]{64}$', description: 'Optional 64 hex characters: a list fingerprint, or any value you fixed in advance. Random if left out. Public.' },
+        deadline_minutes: { type: 'integer', minimum: 5, maximum: 1440, description: 'How long the oracle has to answer (default 30). After it, anyone can mark the request expired, which refunds you.' },
+      },
+      required: ['purpose', 'refund_address'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    run: async (a, ctx: CallContext) => {
+      const waitFor = backend.notReady?.();
+      if (waitFor) return no(`Not ready to prepare requests yet: ${waitFor}. Try again in a few minutes.`);
+      const purpose = str(a.purpose, 'purpose', 200);
+      const tag = tagOf(purpose);
+      let refundTo: Uint8Array;
+      let refundText: string;
+      try {
+        refundText = str(a.refund_address, 'refund_address', 200).trim();
+        refundTo = backend.refundAddress!(refundText);
+      } catch (err) {
+        return no(`refund_address must be your unshielded address on ${backend.network} (mn_addr_...): ${err instanceof Error ? err.message : String(err)}`);
+      }
+      const seed = a.seed === undefined ? webcrypto.getRandomValues(new Uint8Array(32)) : hex64(a.seed, 'seed');
+      const minutes = int(a.deadline_minutes, 'deadline_minutes', 30);
+      const secs = Math.max(backend.minWindow + 120, Math.min(backend.maxWindow - 60, minutes * 60));
+      const id = backend.idForPayer!(refundTo, tag, seed);
+      const idHex = hex(id);
+      const ref = `purpose "${purpose}", seed ${hex(seed)}`;
+
+      const existing = (await backend.read(id)).request;
+      if (existing) return ok([`Already on chain: id ${idHex} (${ref}), ${STATUS[existing.status]}.`, 'Call nightcast_check_request with this id.']);
+
+      // The deadline is rounded down to the minute, so the same call within the minute gets the same transaction.
+      const nowSecs = Math.floor(backend.now());
+      const deadlineSecs = Math.floor((nowSecs + secs) / 60) * 60;
+      const deadline = BigInt(deadlineSecs);
+      // The contract takes the request only while the oracle still has more than minWindow left.
+      const lastSecs = deadlineSecs - backend.minWindow - 30;
+      const ttlSecs = Math.max(60, Math.min(L.preparedTtlSecs, lastSecs - nowSecs));
+      const submitBy = Math.min(nowSecs + ttlSecs, lastSecs);
+      const key = `${idHex}:${deadlineSecs}`;
+
+      let tx = prepared.get(key);
+      if (!tx) {
+        const now = clock();
+        if (counter.count(`prepare:${ctx.client}`, 3_600_000, now) >= L.preparesPerClientHour) {
+          return no(`Limit reached: ${L.preparesPerClientHour} prepared requests an hour. Try again later, or run your own server (./nightcast mcp with your wallet).`);
+        }
+        // Counted before proving, so calls sent at once can't all pass the limit; taken back if nothing is made.
+        counter.add(`prepare:${ctx.client}`, now);
+        let made: { value: Prepared } | undefined;
+        try {
+          made = await prover.run(() => backend.prepare!({ tag, seed, deadline, refundTo }, ttlSecs));
+        } catch (err) {
+          counter.undo(`prepare:${ctx.client}`, now);
+          return no(`The request could not be prepared: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (!made) {
+          counter.undo(`prepare:${ctx.client}`, now);
+          return no('Busy: other requests are being proven. Try again in a minute.');
+        }
+        tx = made.value;
+        prepared.set(key, tx, 60_000);
+      }
+      const fee = backend.requestFee ?? 0n;
+      const txHex = hex(tx.bytes);
+      return ok([
+        `request id: ${idHex}`,
+        `purpose: ${purpose}`,
+        `seed: ${hex(seed)}`,
+        `deadline: ${iso(deadline)}`,
+        `fee: ${night(fee)} NIGHT, paid by your wallet to the Nightcast contract ${backend.contractAddress}` +
+          ((backend.collateralPerRequest ?? 0n) > 0n ? `; if the oracle misses the deadline, the fee and ${night(backend.collateralPerRequest ?? 0n)} NIGHT of its bond go to your refund address` : '; refunded to your refund address if the oracle misses the deadline'),
+        `submit before: ${iso(submitBy)}`,
+        `ledger era: ${tx.era}`,
+        '',
+        'Nothing is on chain yet. Your wallet pays and sends it:',
+        '- A wallet with the Midnight DApp connector (Lace): balanceUnsealedTransaction(<transaction>), then submitTransaction(<the tx it returns>).',
+        `- The command line: ./nightcast pay --network ${backend.network} --wallet <your wallet file> --era ${tx.era} --seed ${hex(seed)} --refund-to ${refundText} --tx <transaction> (it checks the transaction first).`,
+        `Before signing, check it: one call of "request" on contract ${backend.contractAddress}, costing exactly ${night(fee)} NIGHT plus the network fee, ` +
+          'refunding a miss to your refund address, with your seed, and nothing else. Use the contract address and fee from your own copy of the deployment record, not from this server.',
+        'Publish the id now if this is a fair draw; once your wallet has sent it, call nightcast_check_request with the id.',
+        '',
+        'transaction (proven, unsealed, hex):',
+        txHex,
+      ]);
+    },
+  };
+
   const check: Tool = {
     name: 'nightcast_check_request',
     title: 'Check a request',
@@ -293,6 +448,12 @@ export const nightcastTools = (backend: RandomnessBackend, limits: Partial<Limit
         if (local?.state === 'submitting') return ok([`request ${idHex}: still being submitted by this server. Check again in a minute.`]);
         if (local?.state === 'failed') return no(`request ${idHex} was not made: ${local.reason}`);
         if (local?.state === 'submitted') return ok([`request ${idHex}: submitted (transaction ${local.txId}); the indexer hasn't shown it yet. Check again in a minute.`]);
+        if (callerPays) {
+          return no(
+            `No request ${idHex} on ${backend.network} (contract ${backend.contractAddress}) yet. ` +
+              'A prepared request exists only once your wallet has sent it; if it just did, check again in a minute (the indexer can be behind).',
+          );
+        }
         return no(`No request ${idHex} on ${backend.network} (contract ${backend.contractAddress}).`);
       }
       const status = STATUS[r.status] ?? String(r.status);
@@ -388,5 +549,5 @@ export const nightcastTools = (backend: RandomnessBackend, limits: Partial<Limit
     },
   };
 
-  return [about, fingerprint, request, check, derive];
+  return [about, fingerprint, callerPays ? callerRequest : request, check, derive];
 };

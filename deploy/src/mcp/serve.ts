@@ -27,7 +27,7 @@ export const SERVER_INFO: ServerInfo = { name: 'nightcast', title: 'Nightcast: v
 /** Exit code asking the service manager for a restart. */
 export const RESTART = 75;
 
-export type McpMode = { kind: 'stdio'; out: (s: string) => boolean } | { kind: 'http'; host: string; port: number; trustProxy: boolean; origins: string[] };
+export type McpMode = { kind: 'stdio'; out: (s: string) => boolean } | { kind: 'http'; host: string; port: number; proxyHops: number; origins: string[] };
 
 /** The wallet parts the watchdog follows. */
 type Subscribable = { subscribe(next: (s: unknown) => void): { unsubscribe(): void } };
@@ -151,13 +151,14 @@ export const runMcp = async (o: {
   const server: Server = await serveHttp(tools, SERVER_INFO, INSTRUCTIONS, {
     host: o.mode.host,
     port: o.mode.port,
-    trustProxy: o.mode.trustProxy,
+    proxyHops: o.mode.proxyHops,
     origins: o.mode.origins,
     health: () => ({
       ...(o.backend.stateReads ? { stateReads: o.backend.stateReads() } : {}),
       network: o.backend.network,
       contract: o.backend.contractAddress,
       canRequest: o.backend.canRequest && !o.backend.notReady?.(),
+      payment: o.backend.canRequest ? (o.backend.payment ?? 'server') : 'none',
       version: MCP_VERSION,
       ...(o.walletInfo?.() ?? {}),
       ...(o.usage ? { blockfrost: o.usage() } : {}),
@@ -165,7 +166,11 @@ export const runMcp = async (o: {
   });
   o.logger.info(
     `Nightcast MCP server on http://${o.mode.host}:${o.mode.port}/mcp for ${o.backend.network} at ${o.backend.contractAddress}` +
-      (o.backend.canRequest ? `; requests: ${limits.requestsPerClientHour}/hour per client, ${limits.requestsPerDay}/day in all` : ' (read-only: no wallet)'),
+      (!o.backend.canRequest
+        ? ' (read-only: no wallet)'
+        : o.backend.payment === 'caller'
+          ? `; requests are paid by each caller's own wallet (up to ${limits.preparesPerClientHour} prepared an hour per client, ${limits.proofsAtOnce} proofs at once)`
+          : `; requests: ${limits.requestsPerClientHour}/hour per client, ${limits.requestsPerDay}/day in all`),
   );
   let sub: { unsubscribe(): void } | undefined;
   void o.walletState?.then((s) => {
