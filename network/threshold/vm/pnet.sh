@@ -27,6 +27,10 @@
 #   bash pnet.sh team-stop            stop them (only these: matched by $TEAM and pnet-team-loop)
 #   bash pnet.sh team-log [lines]     whether each is running, and the end of its log
 #   bash pnet.sh team-status          what the chain shows about each of the five (no wallets)
+#   bash pnet.sh own-node check|on|off   read Preview from our own node and indexer (docs/OWN-NODE.md) instead
+#                                     of Midnight's: check that they answer and are in step, then on (or off)
+#                                     writes (or removes) /root/nightcast-preview/own-node.env, which every
+#                                     command here reads. Restart the team after (team-stop, team-start).
 #
 # A second network beside it (PNET=<name>): its own contract, record, keys and team in
 # /root/nightcast-preview/<name>, sharing the Preview wallet (one command at a time across both: one
@@ -69,6 +73,9 @@ else
   export NIGHTCAST_TNET_RECORD=$DATA/$PNET.json
 fi
 say() { echo "== $*"; }
+# Our own Preview node and indexer, when switched on (own-node on): read by every command and every operator started here.
+OWN_NODE_ENV=$HOME_DIR/own-node.env
+if [ -f "$OWN_NODE_ENV" ]; then set -a; . "$OWN_NODE_ENV"; set +a; fi
 cd "$REPO"
 [ -f network/threshold/check/out-net/contract/index.js ] || { echo "no compiled contract in $REPO: run bash network/threshold/check/run-net.sh there first" >&2; exit 1; }
 proof_up() { curl -sf "http://127.0.0.1:$PORT/health" >/dev/null || { echo "the Preview proof server on $PORT isn't answering: bash $0 proof-start, wait a minute, and try again" >&2; exit 1; }; }
@@ -97,6 +104,31 @@ case "${1:-}" in
   proof-stop)
     docker stop "$PROOF" >/dev/null 2>&1 || true
     say "Preview proof server stopped (it stays stopped, after a reboot too, until proof-start)"
+    ;;
+  own-node)
+    host="${OWN_NODE_HOST:-100.74.218.21}"; nport="${OWN_NODE_PORT:-9945}"; iport="${OWN_INDEXER_PORT:-8089}"
+    case "${2:-check}" in
+      check|on)
+        h=$(curl -s -m 15 -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"system_health","params":[]}' "http://$host:$nport" || true)
+        [ -n "$h" ] || { echo "our node at $host:$nport doesn't answer (is it started, and shared over Tailscale? docs/OWN-NODE.md)" >&2; exit 1; }
+        echo "our node: $h"
+        ours=$(curl -s -m 15 -H 'Content-Type: application/json' -d '{"query":"{ block { height } }"}' "http://$host:$iport/api/v4/graphql" | grep -oE '"height":[0-9]+' | cut -d: -f2 || true)
+        theirs=$(curl -s -m 15 -H 'Content-Type: application/json' -d '{"query":"{ block { height } }"}' https://indexer.preview.midnight.network/api/v4/graphql | grep -oE '"height":[0-9]+' | cut -d: -f2 || true)
+        [ -n "$ours" ] || { echo "our indexer at $host:$iport doesn't answer" >&2; exit 1; }
+        echo "our indexer is at block $ours; Midnight's at ${theirs:-?}"
+        if [ -n "$theirs" ] && [ $(( theirs - ours )) -gt 20 ]; then echo "ours is $(( theirs - ours )) blocks behind: wait until it has caught up" >&2; exit 1; fi
+        if echo "$h" | grep -q '"isSyncing":true'; then echo "our node is still syncing: wait until it has caught up" >&2; exit 1; fi
+        if [ "$2" = on ]; then
+          printf 'NIGHTCAST_NODE_URL=http://%s:%s\nNIGHTCAST_NODE_WS=ws://%s:%s\nNIGHTCAST_INDEXER_URL=http://%s:%s/api/v4/graphql\nNIGHTCAST_INDEXER_WS=ws://%s:%s/api/v4/graphql/ws\n' "$host" "$nport" "$host" "$nport" "$host" "$iport" "$host" "$iport" > "$OWN_NODE_ENV"
+          say "On: commands here read Preview from our own node and indexer. Restart the teams to move them: bash $0 team-stop, then team-start (each wallet reads the chain afresh from the new indexer the first time)"
+        else say "Both answer and are in step: bash $0 own-node on to use them"; fi
+        ;;
+      off)
+        rm -f "$OWN_NODE_ENV"
+        say "Off: back to Midnight's Preview node and indexer. Restart the teams to move them back"
+        ;;
+      *) echo "own-node check | on | off" >&2; exit 2 ;;
+    esac
     ;;
   keys)
     node network/threshold/ops/keys.mjs operators --dir "$DATA" --count "${COUNT:-5}"

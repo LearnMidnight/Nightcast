@@ -220,7 +220,24 @@ export const publicEndpoints = (
     };
   }
   // The testkit's faucet API needs no captcha only in CI; use the faucet web page instead.
-  return { ...new PreviewTestEnvironment(logger).getEnvironmentConfiguration(), faucet: undefined };
+  // Midnight's own Preview node and indexer, unless the environment names others (your own, say).
+  const base = { ...new PreviewTestEnvironment(logger).getEnvironmentConfiguration(), faucet: undefined };
+  return { ...base, ...(ownIndexer(env) ?? {}), ...ownNode(env) };
+};
+
+/**
+ * The node NIGHTCAST_NODE_URL / NIGHTCAST_NODE_WS name for a network served by Midnight's own node
+ * (Preview): both, or neither ("blockfrost" counts as neither). Throws if only one is set.
+ */
+export const ownNode = (env: Record<string, string | undefined> = process.env): { node: string; nodeWS: string } | Record<string, never> => {
+  const own = (v: string | undefined) => (v?.trim() && v.trim() !== 'blockfrost' ? v.trim() : undefined);
+  const url = own(env.NIGHTCAST_NODE_URL);
+  const ws = own(env.NIGHTCAST_NODE_WS);
+  if (!url && !ws) return {};
+  if (!url || !ws) throw new Error(`NIGHTCAST_NODE_URL and NIGHTCAST_NODE_WS go together: the node's RPC address (http or https) and its WebSocket address (ws or wss). Only ${url ? 'NIGHTCAST_NODE_URL' : 'NIGHTCAST_NODE_WS'} is set.`);
+  if (!/^https?:\/\//.test(url)) throw new Error(`NIGHTCAST_NODE_URL is an http or https address, not ${url}`);
+  if (!/^wss?:\/\//.test(ws)) throw new Error(`NIGHTCAST_NODE_WS is a ws or wss address, not ${ws}`);
+  return { node: url, nodeWS: ws };
 };
 
 const errorText = (err: unknown): string => {
