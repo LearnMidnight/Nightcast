@@ -126,6 +126,29 @@ After that:
 
 Before the house retires, nothing changes: the table above applies, the house fills the seats independents can't, and its operators register again at once.
 
+### Watching it happen on Preview
+
+A network of its own (`PNET=retire`), deployed from the merged contract, beside the running ones. `compile` builds the contract into `check/out-net-retire`, never over `check/out-net`, which the main Preview network and the re-enactment are served by; every command with `PNET=retire` then uses that build. Times are the shortest the contract allows (5-hour epochs). Keep the heavy steps (compile, deploy, joins) out of 19:30–21:30 Brisbane and away from Starfall's draw times.
+
+```
+P=/root/Nightcast-preview/network/threshold/vm/pnet.sh
+cd /root/Nightcast-preview && git status --short && git pull     # the newer contract source and pnet.sh
+PNET=retire bash $P bg compile        # 15 to 30 minutes; PNET=retire bash $P log until "checks passed" and "uses its own compiled contract"
+PNET=retire bash $P init              # keys: the house's and pools' copied, 7 independents of its own
+PNET=retire bash $P deploy            # about 20 minutes
+PNET=retire bash $P launch            # house-1 alone: epoch 1 is 1 of 1
+```
+
+Then, one step per epoch (5 hours), each `join` run one after another:
+
+| Step | Command | The next epoch |
+|---|---|---|
+| 1 | `PNET=retire bash $P join op-1 pool-1` … `join op-6 pool-6` | 4 of 7, one house seat (house retired: no) |
+| 2 | `PNET=retire bash $P join op-7 pool-7` | 4 of 7, no house seat: when it serves, **the house retires** |
+| 3 | `PNET=retire TEAM_OK=1 bash $P do leave:op-7` | 4 of 6, no house seat (house-1 is still registered, and can't stand in) |
+
+`PNET=retire bash $P status` says `house retired for good` from step 2 on, and `record` shows the track record as before.
+
 ## Who can be an operator
 
 An independent operator is one that a listed Cardano stake pool has signed for, and the contract checks that signature itself. The point is that operators are really different people: one person holding many seats breaks the threshold.
