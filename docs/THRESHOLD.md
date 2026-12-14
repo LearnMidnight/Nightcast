@@ -107,6 +107,25 @@ Rows are active independent operators, columns active house operators. "None" me
 - **Stated plainly:** with fewer than three independents, the house can reach the threshold alone, so it could know values early. That is today's trust, the same as v1. From three independents every value needs at least one of them, and from seven the house has no seat at all.
 - The network keeps running with one house operator away in every case, and with two away in most. It needs six independent pools to run with no house at all.
 
+## The house retires
+
+The house is for starting out, not for keeping. The first time a committee with **no house seat** starts serving, the contract retires the house **for good** (`houseRetired`, set in `finish` and never cleared). That happens at seven independents, when the house naturally has no seat, or at six if the house happens to be away and a 4 of 6 runs without it. Either way the network has just shown it runs without the house before the house goes.
+
+After that:
+
+- **Nobody can bring the house back**, the project included: there is no switch, no admin key, and no circuit that clears the flag.
+- **The house's four keys are ordinary keys.** A house key that registers again is an ordinary operator: it sits out like anyone else after leaving, and it only counts (joins the ring) with a stake pool of its own, one operator per pool. So the four house keys can never come back as four seats. A house operator still registered when the house retires holds no seat; it can leave and take its bond back as usual.
+- **Committees are sized from the independents alone**, as small as the rule above allows:
+
+| Independents | 0 to 2 | 3 | 4 | 5 | 6 | 7 or more |
+|---|---|---|---|---|---|---|
+| Committee | none | 2 of 3 | 3 of 4 | 3 of 5 | 4 of 6 | 4 of 7 |
+
+- **The trade-off, stated plainly:** below seven independents a retired network is weaker than one with the house. With three independents, two of them working together could work out a value early (with the house's seat they'd need three). One seat alone still can neither work one out nor stop one.
+- **With fewer than three independents** nothing opens; the serving committee carries on, and after four epoch lengths it takes no more requests until more pools join. Requests made then are refused, not lost.
+
+Before the house retires, nothing changes: the table above applies, the house fills the seats independents can't, and its operators register again at once.
+
 ## Who can be an operator
 
 An independent operator is one that a listed Cardano stake pool has signed for, and the contract checks that signature itself. The point is that operators are really different people: one person holding many seats breaks the threshold.

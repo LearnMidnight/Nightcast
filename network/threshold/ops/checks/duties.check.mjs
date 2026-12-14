@@ -1,7 +1,7 @@
 // Checks duties.mjs's turns against a made-up ledger:
 //   node --import ./network/threshold/ops/checks/register.mjs network/threshold/ops/checks/duties.check.mjs
 import assert from 'node:assert/strict';
-const { duties } = await import('../duties.mjs');
+const { duties, committeeFor } = await import('../duties.mjs');
 const M = (entries = []) => { const m = new Map(entries); return Object.assign(m, { member: (k) => m.has(k), lookup: (k) => m.get(k) }); };
 const S = (keys = []) => M(keys.map((k) => [k, true]));
 const ids = ['aa', 'bb', 'cc', 'dd', 'ee'];
@@ -37,4 +37,12 @@ assert.deepEqual(ranks.map((x) => x.rank).sort(), [0, 1, 2, 3, 4]);
 // finish after the last dealer: everyone sees it, one goes first
 const fin = ids.map((id) => duties(base({ committees: M([[8n, { phase: 1, n: 5n, t: 3n, dealBy: now + 100_000n, dealt: 5n, seated: 5n }]]) , finished: S(['8:1','8:2','8:3','8:4','8:5']) }), { id, now }).find((x) => x.circuit === 'finish'));
 assert.deepEqual(fin.map((x) => x.rank).sort(), [0, 1, 2, 3, 4]);
+// the sizes openEpoch picks, before and after the house retires (as net-check.mjs checks on the contract)
+const size = (i, h, r) => { const c = committeeFor(i, h, r); return c ? `${c.t}/${c.n}` : '-'; };
+assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => size(i, 4, false)), ['1/1', '3/5', '3/5', '3/5', '4/7', '4/7', '4/7', '4/7', '4/7']);
+assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => size(i, 4, true)), ['-', '-', '-', '2/3', '3/4', '3/5', '4/6', '4/7', '4/7']);
+assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => size(i, 0, true)), ['-', '-', '-', '2/3', '3/4', '3/5', '4/6', '4/7', '4/7']);
+// and no epoch to open once retired with too few independents, whatever the house's count says
+assert.ok(!duties(base({ committees: M([[8n, { phase: 3, n: 5n, t: 3n, dealBy: now - 1n, dealt: 1n, seated: 5n }]]), houseRetired: true, independents: 2n }), { id: 'aa', now }).some((x) => x.circuit === 'openEpoch'));
+assert.ok(duties(base({ committees: M([[8n, { phase: 3, n: 5n, t: 3n, dealBy: now - 1n, dealt: 1n, seated: 5n }]]), houseRetired: true, independents: 3n }), { id: 'aa', now }).some((x) => x.circuit === 'openEpoch'));
 console.log('duties with turns: all checks passed');
