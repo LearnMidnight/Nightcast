@@ -41,7 +41,9 @@
 # A second network beside it (PNET=<name>): its own contract, record, keys and team in
 # /root/nightcast-preview/<name>, sharing the Preview wallet (one command at a time across both: one
 # lock) and the proof server (one proof at a time across both teams: one lock). For a re-enactment of
-# a launch: one house operator first, then independents joining one at a time.
+# a launch: one house operator first, then independents joining one at a time. With PNET_REPO at init
+# it runs from a checkout of its own (a newer contract, compiled there with run-net.sh), so the main
+# network's checkout and its compiled contract are never touched.
 #   PNET=replay bash pnet.sh init        copy the house's and the pools' keys and the pool list, and
 #                                        make 7 independent operator keys (COUNT=7)
 #   PNET=replay bash pnet.sh deploy      deploy its own contract, locked (shorter times: SLACK=300,
@@ -75,6 +77,14 @@ else
   case "$PNET" in *[!a-z0-9-]*|threshold|team) echo "PNET is a short name of lowercase letters, digits and dashes (not threshold or team)" >&2; exit 2 ;; esac
   DATA=$HOME_DIR/$PNET
   TEAM=$DATA/team
+  # A network can run from a checkout of its own, for a newer contract than the main network's
+  # (PNET_REPO=/root/Nightcast-<something> at init): kept in $DATA/repo, and used by every command for it.
+  if [ -f "$DATA/repo" ]; then REPO="$(cat "$DATA/repo")"; elif [ -n "${PNET_REPO:-}" ]; then REPO="$PNET_REPO"; fi
+  case "$REPO" in
+    /root/Nightcast-net|/root/Nightcast-net/*) echo "$REPO is the Preprod threshold checkout: never used from here" >&2; exit 2 ;;
+    /root/Nightcast-[a-z0-9]*) [ -d "$REPO" ] || { echo "no checkout at $REPO" >&2; exit 1; } ;;
+    *) echo "PNET_REPO must be a checkout at /root/Nightcast-<name>" >&2; exit 2 ;;
+  esac
   MEMBERS="${MEMBERS:-$(cat "$DATA/members" 2>/dev/null || echo house-1)}"
   export NIGHTCAST_TNET_RECORD=$DATA/$PNET.json
 fi
@@ -163,6 +173,7 @@ case "${1:-}" in
   init)
     [ -n "$PNET" ] || { echo "init is for a second network: PNET=<name> bash $0 init" >&2; exit 2; }
     mkdir -p "$DATA" && chmod 700 "$DATA"
+    if [ -n "${PNET_REPO:-}" ] && [ ! -f "$DATA/repo" ]; then echo "$REPO" > "$DATA/repo"; say "$PNET runs from its own checkout: $REPO"; fi
     for f in "$MAIN"/house-*.secret "$MAIN"/pool-*.secret "$MAIN"/pool-list.json; do
       [ -e "$f" ] || { echo "no $(basename "$f") in $MAIN: the main network's keys aren't where they should be" >&2; exit 1; }
       cp -n "$f" "$DATA/"

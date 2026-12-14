@@ -111,7 +111,7 @@ const status = (l) => {
       say(`    position ${i}: ${short(l.members.lookup(sk))}${m ? `  missed ${m} answering time${m === 1 ? '' : 's'}` : ''}`);
     }
   }
-  say(`operators: ${l.houseActive} house active, ${l.independents} independent in the ring${l.independents > 0n ? ` (places ${[...l.ringOp].map(([p]) => p).sort((a, b) => (a < b ? -1 : 1)).join(', ')}; last seated ${l.cursor})` : ''}`);
+  say(`operators: ${l.houseRetired ? `house retired for good${l.houseActive > 0n ? ` (${l.houseActive} of its keys still registered, with no seat)` : ''}` : `${l.houseActive} house active`}, ${l.independents} independent in the ring${l.independents > 0n ? ` (places ${[...l.ringOp].map(([p]) => p).sort((a, b) => (a < b ? -1 : 1)).join(', ')}; last seated ${l.cursor})` : ''}`);
   for (const [id, o] of l.operators) {
     const place = l.poolOf.member(id) ? `pool place ${l.listed.lookup(l.poolOf.lookup(id))}` : o.house ? 'house' : 'no pool';
     say(`  ${short(id)}  ${o.active ? 'active' : 'left  '}  bond ${l.bonds.lookup(id).read()} slots  ${place}`);

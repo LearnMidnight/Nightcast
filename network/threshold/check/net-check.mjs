@@ -1,5 +1,5 @@
 // The threshold network, stage 14, in memory (compact-runtime): the registry and eight epochs in a
-// row on one contract. The committee's size follows the number of independents and of house
+// row on one contract; the house retiring once a committee with no house seat serves. The committee's size follows the number of independents and of house
 // operators (1 of 1, 3 of 4, 3 of 5, 4 of 6, 4 of 7, or none: every combination is checked), seats
 // go round the ring of independents and then to the house, a ceremony that fails costs
 // the seats that didn't deal, and for each size EVERY set of t answers must give the off-chain
@@ -203,7 +203,7 @@ const books = (what) => {
   }
   sound &&= l.ringPrev.lookup(0n) === last && inRing === l.independents && (l.cursor === 0n || l.ringOp.member(l.cursor));
   let houseUp = 0n;
-  for (const h of H) if (l.operators.member(h.id) && l.operators.lookup(h.id).active) houseUp++;
+  for (const h of H) if (l.operators.member(h.id) && l.operators.lookup(h.id).active && l.operators.lookup(h.id).house) houseUp++;
   ok(balance === slotsHeld * SLOT + atoms && sound && houseUp === l.houseActive, `${what}: the NIGHT the contract holds is exactly the bonds, the forfeited penalties, the fees requests hold, unclaimed earnings and dust; and the ring and the counts are in order`);
 };
 const dl = () => BigInt(now);
@@ -317,7 +317,8 @@ books('after registering');
   await fill(s6);
   ok(names(s6) === 's1 s2 s3 s4 s5 s6', 'six independents and no house sit as 4 of 6');
   const q6 = await deal(s6, [1, 2, 3, 4, 5, 6]);
-  ok((await finish(s6)) === true, 'and it serves with no house operator at all');
+  ok(!ledger().houseRetired && (await finish(s6)) === true, 'and it serves with no house operator at all');
+  ok(ledger().houseRetired, 'and that retires the house for good: a committee with no house seat is serving');
   await everySubset(s6, q6, sharesOf(s6, q6), 'short 4 of 6');
   books('after a 4 of 6 committee');
   restore(before);
@@ -921,11 +922,66 @@ const e7 = await open();
 await fill(e7);
 ok(names(e7) === 'd p6 p7 f p9 p10 p11' && ledger().cursor === 11n, 'the turn goes on from c, who sat last: the next seven round the ring, and two wait');
 await deal(e7, [1, 2, 3, 4, 5, 6, 7]);
+ok(!ledger().houseRetired, 'every committee so far has had a house seat, so the house has not retired');
 ok((await finish(e7)) === true && ledger().current === 7n, 'epoch 7 serves');
+ok(ledger().houseRetired, 'and as the first committee with no house seat, it retires the house, for good');
 await leave(more[4]);
 ok(ledger().cursor === 10n && !ledger().ringOp.member(11n) && ringOrder() === '3 4 6 7 8 9 10 12', 'when the operator that sat last leaves the ring, the turn stays where it was');
 const e8 = await open();
 await fill(e8);
 ok(names(e8) === 'p12 c d p6 p7 f p9' && ledger().cursor === 9n, 'the next committee starts with the two that waited, then goes round past the start of the list: everyone sits in turn, and nobody twice in one committee');
+
+// ---- after the house has retired: sizes from the independents alone, and the house's keys are ordinary
+await deal(e8, [1, 2, 3, 4, 5, 6, 7]);
+ok((await finish(e8)) === true && ledger().current === 8n && ledger().houseRetired, 'epoch 8 serves, and the house stays retired');
+for (const [rid, q] of ledger().requests) if (!q.settled) await settle(rid); // the requests left open above, long past their deadlines
+for (const [oid, o] of ledger().operators) if (o.active) await call('topUp', [oid, 10n]); // void ones cost the seats bond: top up, so nobody is stood down below
+ok(pendingNow() === 0n, 'the requests left open earlier are settled (and every bond topped up), so new ones can be made');
+{
+  const before = snapshot(), t0 = now;
+  const ringIds = () => { const out = []; for (let k = ledger().ringNext.lookup(0n); k !== 0n; k = ledger().ringNext.lookup(k)) out.push(everyone.get(hexOf(ledger().ringOp.lookup(k)))); return out; };
+  // keep only k independents (the rest leave), then open the next epoch
+  const withOnly = async (k) => { restore(before); now = t0; for (const o of ringIds().slice(k)) await leave(o); return open(); };
+  const houseLeft = ledger().houseActive;
+  const SIZES_AFTER = ['-', '-', '-', '2/3', '3/4', '3/5', '4/6', '4/7', '4/7'];
+  const got = [];
+  let allMine = true;
+  for (let k = 0; k <= 8; k++) {
+    const e = await withOnly(k);
+    if (e === 0n) { got.push(ledger().opened === 8n ? '-' : '- (opened)'); continue; }
+    const c = ledger().committees.lookup(e);
+    got.push(`${c.t}/${c.n}`);
+    allMine &&= c.indepSeats === c.n;
+  }
+  ok(got.join(' ') === SIZES_AFTER.join(' ') && allMine, `once the house has retired, committees are sized from the independents alone, every seat theirs, whatever the house's count (${houseLeft} still registered): 0 to 8 independents give ${got.join(', ')}`);
+  // three independents: 2 of 3, end to end
+  const e3x = await withOnly(3);
+  await fill(e3x);
+  ok(seated(e3x).every((o) => !H.includes(o)), 'three independents and no house sit as 2 of 3');
+  const q3 = await deal(e3x, [1, 2, 3]);
+  ok((await finish(e3x)) === true, 'and it serves');
+  await everySubset(e3x, q3, sharesOf(e3x, q3), 'after the house: 2 of 3');
+  books('after a 2 of 3 committee');
+  // two independents: nothing opens; epoch 8 carries on, until it has overstayed
+  const none = await withOnly(2);
+  ok(none === 0n && ledger().opened === 8n && ledger().current === 8n, "with two independents nothing opens (2 of 2 would let either seat stop everything), and the house can't stand in: the serving committee carries on");
+  now = Number(ledger().committees.lookup(8n).since + 4n * EPOCH);
+  await fails(ask('overstayed'), /overstayed/, 'until it has served four epoch lengths: then it takes no more requests until more pools join');
+  // the house's keys are ordinary keys now
+  restore(before);
+  now = t0;
+  const h = H.find((x) => ledger().operators.member(x.id) && ledger().operators.lookup(x.id).active);
+  ok(h !== undefined && ledger().operators.lookup(h.id).house, `${h?.name} is still registered as a house operator from before the house retired (it holds no seat)`);
+  await leave(h);
+  const left = ledger().operators.lookup(h.id).leftTime, count = ledger().houseActive;
+  await fails(register(h, 12n), /sits out/, 'a house key that left sits out like anyone else now: the house is no longer the seat of last resort');
+  now = Number(left + 2n * EPOCH) + 1;
+  await register(h, 12n);
+  const o = ledger().operators.lookup(h.id);
+  ok(o.active && !o.house && ledger().houseActive === count && ledger().independents === 8n, 'and registers again as an ordinary operator: not the house, and not in the ring without a stake pool of its own');
+  books('after a house key registered as an ordinary operator');
+  now = t0;
+  restore(before);
+}
 books('at the end');
 console.log(`${checks} checks passed`);

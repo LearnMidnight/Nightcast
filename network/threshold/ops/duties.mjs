@@ -7,9 +7,13 @@ import { dealTurn, keeperRank } from './turns.mjs';
 
 /**
  * The committee the contract would open with i independents and h active house operators (see
- * openEpoch in threshold-net.compact), or undefined when it would open none.
+ * openEpoch in threshold-net.compact), or undefined when it would open none. Once the house has
+ * retired (`retired`), the house counts for nothing: 2 of 3, 3 of 4 or 3 of 5 from the
+ * independents alone, and as before from six.
  */
-export const committeeFor = (i, h) => {
+export const committeeFor = (i, h, retired = false) => {
+  if (retired) h = 0;
+  if (retired && i >= 3 && i <= 5) return { n: i, t: i === 3 ? 2 : 3 };
   const mine7 = Math.min(i, 7), mine3 = Math.min(i, 3);
   const house7 = Math.min(h, 7 - mine7), house5 = Math.min(h, 5 - mine3);
   if (i >= 4 && mine7 + house7 >= 6) return { n: mine7 + house7, t: 4 };
@@ -104,7 +108,7 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
   // ---- keeper: the next epoch
   const failed = l.opened !== l.current && l.committees.lookup(l.opened).phase === T.Phase.failed;
   const over = l.opened === l.current && (l.current === 0n || now >= l.committees.lookup(l.current).since + l.epochSecs + 60n);
-  if ((failed || over) && committeeFor(Number(l.independents), Number(l.houseActive))) {
+  if ((failed || over) && committeeFor(Number(l.independents), Number(l.houseActive), l.houseRetired === true)) {
     out.push({ key: `open:${l.opened + 1n}`, what: `open epoch ${l.opened + 1n}${failed ? ` (epoch ${l.opened}'s ceremony failed)` : l.current === 0n ? '' : ` (epoch ${l.current} has served its length)`}`, circuit: 'openEpoch', keeper: true });
   }
 

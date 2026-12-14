@@ -17,12 +17,13 @@ Every rule here has to fit the principles:
 
 From [THRESHOLD.md](THRESHOLD.md):
 - **Committee size** follows who is active: 1 of 1 (the house alone), then 3 of 4, 3 of 5, 4 of 6 and 4 of 7. Seven seats is the most.
+- **The house retires** for good the first time a committee with no house seat serves (seven independents). After that, sizes come from the independents alone, down to 2 of 3 as a last resort. So by the time a group could split, the house is already gone.
 - **The safety rule:** fewer than half of a committee's seats can neither work out a value early nor stop one. That rules out 2 seats and "3 of 3", where any one member could stop every value.
 - **Seating:** independents take the next places round a ring in pool-list order, and the house fills the rest. Beyond seven, the rest **wait their turn**: each epoch the next seven round the ring sit.
 
 ## The smallest group is four
 
-A new group must be able to seat a safe committee by itself, without the house. The smallest safe committee is **3 of 4**: no member alone can work out a value, and any one can go silent without stopping it. So:
+A new group must be able to seat a safe committee by itself, without the house. The smallest committee we'd start a group on is **3 of 4**: no member alone can work out a value, and any one can go silent without stopping it. (2 of 3 meets the safety rule too, and a retired network falls back to it, but two members working together could then cheat, and a new group shouldn't start that thin.) So:
 - **a group forms only with at least 4 operators;**
 - a group that falls below 4 active operators **stops opening epochs.** Its last committee keeps serving for up to four epoch lengths, as today, and then its requests void and refund.
 

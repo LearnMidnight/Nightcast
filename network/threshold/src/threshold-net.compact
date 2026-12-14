@@ -1,5 +1,6 @@
 // Nightcast threshold network, stage 14: stage 13 (after eight reviews, 23 and 24 Nov 2026; on Preprod for measurement
-// since 24 Nov 2026) with `requestFor` and `valueFor`, so another contract can ask for a value and read it (3 Dec 2026).
+// since 24 Nov 2026) with `requestFor` and `valueFor`, so another contract can ask for a value and read it (3 Dec 2026),
+// and the house retiring for good once the network has run without it (14 Dec 2026).
 //
 // A committee of n operators (positions 1..n) shares one key that nobody holds. Any t of them
 // give the same random value for a request; fewer than t can't work it out. The design, the
@@ -36,6 +37,13 @@
 //               committee can be made, none is opened and the serving one carries on (with one
 //               or two independents the house holds the threshold anyway, so there a single
 //               house seat stands in).
+//   retiring    The house is for starting out. The first time a committee with NO house seat
+//               starts serving (seven independents, or six with the house away), the house is
+//               retired, for good: nothing can bring it back. From then on its four keys are
+//               ordinary keys (to count, one needs a stake pool like anyone else, and sits out
+//               like anyone else), and committees are sized from the independents alone, as
+//               small as the rule above allows: 2 of 3, 3 of 4, 3 of 5, 4 of 6, 4 of 7. With
+//               fewer than three independents none opens, and the serving one carries on.
 //               Nobody can leave or join the ring while a committee is being seated, so a
 //               committee that was sized can always be filled, and by the operators it was
 //               sized for.
@@ -195,6 +203,9 @@ export ledger operators: Map<Bytes<32>, Operator>;
 export ledger bonds: Map<Bytes<32>, Counter>;
 export ledger independents: Uint<16>;
 export ledger houseActive: Uint<8>;
+// Whether the house has retired (for good): set when the first committee with no house seat
+// starts serving, and never cleared.
+export ledger houseRetired: Boolean;
 // The ring of independents: every active operator with a pool behind it, at its pool's place in
 // the list (1, 2, 3, ...), linked both ways in that order. Place 0 is the ring's start and end,
 // and holds nobody. `cursor` is the place seated last (0 before any): the next seat goes to the
@@ -535,13 +546,14 @@ circuit placeOf(id: Bytes<32>): Uint<32> {
 // operator that isn't the house's joins the ring if a stake pool is linked to it (`prior`: the
 // place before its pool's, as for `linkPool`; anything otherwise); if not, it waits for
 // `linkPool`. One that left or was stood down sits out two epoch lengths first (the house's
-// operators don't: they are the seats of last resort).
+// operators don't: they are the seats of last resort). Once the house has retired, its keys
+// register as ordinary operators.
 export circuit register(payout: UserAddress, slots: Uint<16>, prior: Uint<32>): [] {
   const key = disclose(ecMulGenerator(operatorSecret() as JubjubScalar));
   assert(!isIdentity(key), "identity key not allowed");
   const id = keyIdOf(key);
   const n = disclose(slots);
-  const hs = isHouse(id);
+  const hs = !houseRetired && isHouse(id);
   if (operators.member(id)) {
     const was = operators.lookup(id);
     assert(!was.active, "already registered");
@@ -804,8 +816,12 @@ circuit review(e: Uint<64>, at: Uint<64>): [] {
 // never drops because the house is away. If the house is too short for that: with one or two
 // independents it is 1 of 1, a house seat (the house holds the threshold at those sizes
 // anyway); otherwise nothing is opened, and the serving committee carries on until the house
-// is back or more pools have joined. Returns the epoch opened, or 0 if none was: the review's
-// stand-downs stand either way.
+// is back or more pools have joined.
+// Once the house has retired, the house counts for nothing and the size follows i alone:
+//   i = 0 to 2    nothing is opened (2 of 2 would let either seat stop everything);
+//   i = 3         2 of 3;   i = 4   3 of 4;   i = 5   3 of 5;
+//   i >= 6        4 of 6, and 4 of 7 from seven, as before.
+// Returns the epoch opened, or 0 if none was: the review's stand-downs stand either way.
 export circuit openEpoch(now: Uint<64>): Uint<64> {
   const at = timeNow(disclose(now));
   if (opened != current) {
@@ -823,8 +839,10 @@ export circuit openEpoch(now: Uint<64>): Uint<64> {
     review(previous, at);
   }
   const i = independents;
-  const h = houseActive;
+  const retired = houseRetired;
+  const h = (retired ? 0 : houseActive) as Uint<8>;
   const mine7 = (i >= 7 ? 7 : i) as Uint<8>;
+  const mine5 = (i >= 5 ? 5 : i) as Uint<8>;
   const mine3 = (i >= 3 ? 3 : i) as Uint<8>;
   const room7 = (7 - mine7) as Uint<8>;
   const room5 = (5 - mine3) as Uint<8>;
@@ -833,12 +851,14 @@ export circuit openEpoch(now: Uint<64>): Uint<64> {
   const many = i >= 4 && mine7 + house7 >= 6;
   const few = i >= 1 && i <= 3 && mine3 + house5 >= 4;
   const one = i <= 2 && h >= 1;
-  if (!many && !few && !one) {
+  // after the house has retired: 2 of 3, 3 of 4 or 3 of 5, all seats independents' (from six, `many`)
+  const alone = retired && i >= 3 && i <= 5;
+  if (!many && !few && !one && !alone) {
     return 0;
   }
-  const n = (many ? mine7 + house7 : (few ? mine3 + house5 : 1)) as Uint<8>;
-  const t = (many ? 4 : (few ? 3 : 1)) as Uint<8>;
-  const mine = (many ? mine7 : (few ? mine3 : 0)) as Uint<8>;
+  const n = (many ? mine7 + house7 : (few ? mine3 + house5 : (alone ? mine5 : 1))) as Uint<8>;
+  const t = (many ? 4 : (few ? 3 : (alone ? (mine5 == 3 ? 2 : 3) : 1))) as Uint<8>;
+  const mine = (many ? mine7 : (few ? mine3 : (alone ? mine5 : 0))) as Uint<8>;
   const e = (opened + 1) as Uint<64>;
   opened = e;
   committees.insert(e, Committee { n: n, t: t, indepSeats: mine, phase: Phase.seating, seated: 0, dealt: 0, dealBy: (at + ceremonySecs) as Uint<64>, since: 0 });
@@ -1006,7 +1026,8 @@ circuit fineUnfinished(e: Uint<64>, at: Uint<64>, evict: Boolean): [] {
 // fewer, or with seats still empty, it has failed, and the epoch before carries on. Whenever
 // dealing ran to its deadline, the seats that didn't finish forfeit the ceremony penalty, and
 // if it failed with at least one dealer finished they are stood down (a committee that was
-// never fully seated costs nobody anything).
+// never fully seated costs nobody anything). A committee with no house seat that starts serving
+// retires the house, for good.
 export circuit finish(e: Uint<64>, now: Uint<64>): Boolean {
   const ee = disclose(e);
   const at = timeNow(disclose(now));
@@ -1017,6 +1038,9 @@ export circuit finish(e: Uint<64>, now: Uint<64>): Boolean {
     committees.insert(ee, Committee { ...c, phase: Phase.serving, since: at });
     previous = current;
     current = ee;
+    if (c.indepSeats == c.n) {
+      houseRetired = true;
+    }
     return true;
   }
   assert(blockTimeGte(c.dealBy), "the ceremony isn't finished and its deadline hasn't passed");
@@ -1028,6 +1052,9 @@ export circuit finish(e: Uint<64>, now: Uint<64>): Boolean {
     committees.insert(ee, Committee { ...c, phase: Phase.serving, since: at });
     previous = current;
     current = ee;
+    if (c.indepSeats == c.n) {
+      houseRetired = true;
+    }
     return true;
   }
   committees.insert(ee, Committee { ...c, phase: Phase.failed });
