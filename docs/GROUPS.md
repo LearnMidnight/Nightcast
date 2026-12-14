@@ -1,6 +1,6 @@
 # Groups that split: design
 
-Status: **design, not built.** Roadmap step 5 of [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md) ("a network that grows by itself"). Written 14 Dec 2026 from Jack's idea: operators join and sit in the committee until it is full at seven, then some of them split off into a new group with its own committee, and that group grows in turn.
+Status: **design, not built.** Roadmap step 5 of [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md) ("a network that grows by itself"). Written 14 Dec 2026 from Jack's idea: operators join and sit in the committee until it is full at seven, then some of them split off into a new group with its own committee, and that group grows in turn. **The split and rejoin rules were decided the same day** (Jack, 14 Dec 2026, 14:22): a group of eight or more splits after two whole epochs, by Nightcast's own value, and a group that drops below four rejoins another.
 
 The aim: more operators should mean **more independent groups**, not a longer queue. Today, operators beyond the seventh wait in the ring and take turns. With splitting, they form groups of their own, so the network keeps growing without anyone adding to it, and apps choose which group they trust.
 
@@ -21,21 +21,44 @@ From [THRESHOLD.md](THRESHOLD.md):
 - **The safety rule:** fewer than half of a committee's seats can neither work out a value early nor stop one. That rules out 2 seats and "3 of 3", where any one member could stop every value.
 - **Seating:** independents take the next places round a ring in pool-list order, and the house fills the rest. Beyond seven, the rest **wait their turn**: each epoch the next seven round the ring sit.
 
+## The rules, in short
+
+| | Rule |
+|---|---|
+| **Split** | A group with **8 or more** active operators for **2 whole epochs** splits in two, each half 4 or more (8 gives 4 + 4: two 3 of 4 committees). If it drops to 7 during the wait, the wait starts again. |
+| **Who goes where** | Drawn by the group's own value (Nightcast's VRF), from a frozen list, with one forced request. If that request goes void: every other place round the ring. |
+| **Rejoin** | A group that drops **below 4** rejoins: at its next epoch its members move to the **smallest** other group. |
+| **Last resort** | With only one group left, it runs down to **2 of 3** (as a retired network does), and below 3 nothing opens. |
+
+So each group cycles: born at 4 or more, grows to 7, reaches 8, waits 2 epochs, splits, and each half grows again.
+
 ## The smallest group is four
 
-A new group must be able to seat a safe committee by itself, without the house. The smallest committee we'd start a group on is **3 of 4**: no member alone can work out a value, and any one can go silent without stopping it. (2 of 3 meets the safety rule too, and a retired network falls back to it, but two members working together could then cheat, and a new group shouldn't start that thin.) So:
+A group must be able to seat a safe committee by itself, without the house. The smallest committee a group runs on is **3 of 4**: no member alone can work out a value, and any one can go silent without stopping it. (2 of 3 meets the safety rule too, but two members working together could then cheat, so a group doesn't run that thin while another group can take its members.) So:
 - **a group forms only with at least 4 operators;**
-- a group that falls below 4 active operators **stops opening epochs.** Its last committee keeps serving for up to four epoch lengths, as today, and then its requests void and refund.
+- a group that falls below 4 active operators **rejoins** (decided): it opens no epoch of its own again, and at what would have been its next epoch its members move to the smallest other group, which seats them from its next epoch. Its last committee finishes the requests it already holds, as a replaced committee does today. If two groups are equally small, the older one takes them.
+- **Only when there is no other group** does a group run below 4: 2 of 3 with three operators, as a retired network does, and nothing below that.
+
+**One thing to expect:** a group of 3 rejoining a group of 7 makes 10, so two epochs later it splits again (into 5 + 5). That is fine: the two-epoch wait stops it flapping back and forth, and each split is drawn afresh.
 
 ## When a group splits
 
-**Proposed rule:** a group can split when **seven are seated and at least four more have been waiting for a whole epoch.** Then anyone may send `split`. It is paid a small fixed bounty from the group's fees, like the finalise bounty, so a keeper does it.
+**The rule (decided):** a group can split once it has had **8 or more active operators for two whole epochs**: every epoch opening in that time saw 8 or more, and the count never fell to 7 in between (if it did, the two epochs count again from the next opening). Then anyone may send `split`. It is paid a small fixed bounty from the group's fees, like the finalise bounty, so a keeper does it.
+
+**Why wait two epochs** (Jack's idea):
+- Nobody can join just to force a split and then leave: they would have to stay, bonded, for two whole epochs.
+- With 8 operators and 7 seats, one waits each epoch and the turn goes round, so **every operator has sat in a seat** before the split. Nobody untested is drawn into a small group.
+- It matches the two epoch lengths an operator sits out after leaving.
+
+**How it divides:** the whole group splits in two, the new group taking half (rounded down) and the old group keeping the rest: 8 gives 4 + 4, 9 gives 5 + 4 (the new group has 4), 12 gives 6 + 6. Every half is 4 or more, so each seats at least a 3 of 4. The old group's serving committee carries on to the end of its epoch; then each group opens its own next epoch.
+
+**The trade-off, stated plainly:** each half is weaker than the committee it came from until it grows again. A 4 of 7 needs four operators working together to cheat; a 3 of 4 needs three. In return nobody waits for a seat, and there are two groups answering side by side.
 
 **Who goes: chosen by Nightcast's own value** (Jack, 14 Dec: "why cant nightcast deside who splits using the vrf"). Ring order alone has a weakness: operators next to each other in the pool list always sit, wait and split together, so neighbouring pools that collude would leave together. A shuffle by the group's own value breaks that up. It is also Nightcast using its own product to run itself. Three safeguards keep it from being gamed:
 
-1. **The list is frozen first.** `split` fixes the set that may go: every operator waiting at that moment, plus, if the group wants mixing, the seated ones too (an open question below). Nobody joins, leaves, is revoked or stood down until the split is done, as seating already works.
-2. **One forced request, no second try.** In the same transaction, the contract makes one request of the group's serving committee, with a fixed tag (`"split"`, the group and the split's number). So there is exactly one possible value, and nobody chose when it was asked. If the request goes void (members stay silent), the split **falls back to ring order** instead of asking again, so withholding answers can never buy a re-roll. The request's fee comes from the split bounty's pool, not from anyone's wallet.
-3. **A shuffle by that value.** Once the value is in, anyone sends `finishSplit`. The frozen set is shuffled with the value (the same Fisher–Yates shuffle as the SDK's `shuffle`, so anyone can recheck it), and the first four to seven form the new group; the rest stay.
+1. **The list is frozen first.** `split` fixes the set: **every active operator in the group**, seated or waiting (with only one waiting at 8, drawing from the waiting alone couldn't make a group). Nobody joins, leaves, is revoked or stood down until the split is done, as seating already works.
+2. **One forced request, no second try.** In the same transaction, the contract makes one request of the group's serving committee, with a fixed tag (`"split"`, the group and the split's number). So there is exactly one possible value, and nobody chose when it was asked. If the request goes void (members stay silent), the split **falls back to every other place round the ring** (places 1, 3, 5, … go, 2, 4, 6, … stay) instead of asking again, so withholding answers can never buy a re-roll, and even the fallback keeps neighbours in the pool list apart. The request's fee comes from the split bounty's pool, not from anyone's wallet.
+3. **A shuffle by that value.** Once the value is in, anyone sends `finishSplit`. The frozen set is shuffled with the value (the same Fisher–Yates shuffle as the SDK's `shuffle`, so anyone can recheck it), and the first half (rounded down) form the new group; the rest stay.
 
 **What is left after the safeguards:**
 - A committee with a colluding majority (t of its seats) can work out the value before anyone else, but the set is frozen and the request forced, so knowing early gains it nothing.
@@ -43,7 +66,7 @@ A new group must be able to seat a safe committee by itself, without the house. 
 - Colluders **below** the threshold can no longer arrange to leave together, which ring order alone allowed.
 
 **Two other ways** (kept as alternatives):
-- **Split at a size:** at 11 operators, divide into 7 + 4. Simpler to state, but it moves seated operators, which disturbs a serving committee.
+- **Split later, at 11:** 7 seated and 4 waiting for a whole epoch, divided 7 + 4 (the first draft of this design). Stronger groups, but operators wait longer for a seat. Set aside for the rule above.
 - **Voluntary founding:** any four or more waiting operators sign together to start a group. Operators pick who they work with, which is natural. But a few colluding pools could found a group they control. Apps would then have to rely on the track record to avoid it, and a new group starts with none.
 
 ## A new group's life
@@ -52,9 +75,10 @@ A new group must be able to seat a safe committee by itself, without the house. 
 2. **First epoch:** it opens its own epoch, seats its committee (3 of 4 up to 4 of 7), and runs its own key ceremony. Its group key has nothing to do with any other group's.
 3. **Serving:** it answers requests addressed to it, earns its own fees and builds its own record.
 4. **Growing:** new operators join a group (below).
-5. **Splitting again** when it is full, by the same rule.
+5. **Splitting again** at 8 or more for two whole epochs, by the same rule.
+6. **Rejoining** another group if it drops below 4.
 
-**Joining:** a newly registered operator joins **the group with the fewest operators that is still below seven.** If none is below seven, it waits in the newest group, and its waiting list is what the next split takes. That fills new groups quickly and keeps groups even. Alternatively the operator chooses its group, which is simpler but lets operators crowd in or collude.
+**Joining:** a newly registered operator joins **the group with the fewest operators that is still below seven.** If none is below seven, it joins the smallest group anyway and waits its turn there; that group now has 8, and after two whole epochs it splits. That fills new groups quickly and keeps groups even. Alternatively the operator chooses its group, which is simpler but lets operators crowd in or collude.
 
 ## Two ways to build it
 
@@ -108,17 +132,21 @@ From [DESIGN-PRINCIPLES.md](DESIGN-PRINCIPLES.md), section 8: by **bond** and **
 |---|---|
 | Colluding pools end up together in one group | Who goes is drawn by the group's own value, from a frozen list, with one forced request and ring order as the fallback. Pools can't choose, and neighbours in the list aren't kept together. A new group has no track record, so apps don't trust it at once. |
 | Members withhold answers to stop the draw | The split request goes void and the split falls back to ring order. There is no second request, so withholding buys nothing. |
-| A group shrinks below four | It stops opening epochs; its serving committee carries on up to four epoch lengths, then its requests void and refund. Its operators may join another group (a sit-out rule may apply). |
-| Splitting leaves the old group short | Only the waiting operators go; the seven seated stay. |
-| Too many tiny groups | A group forms only from four waiting operators, after a full epoch of waiting. |
+| A group shrinks below four | It rejoins: its members move to the smallest other group at its next epoch, and its last committee finishes the requests it holds. Only a network with one group left runs as 2 of 3. |
+| Each half of a split is weaker | Stated plainly above: a 3 of 4 needs three to cheat, not four. Each half grows back towards 4 of 7, and apps see the size and record of each group. |
+| Someone joins to force a split | The group must stay at 8 or more for two whole epochs, so a joiner has to stay bonded through them; leaving resets the wait. |
+| Too many tiny groups | A split needs 8 for two whole epochs, and a group below 4 rejoins another. |
+| Merge and split flap back and forth | Each split waits two whole epochs, and each is drawn afresh. |
 | An app picks a bad group | That is the app's choice and is public. The track record shows it, and the app can move. |
 | Fees spread thin | Each group earns from the requests sent to it; apps sending more requests to well-run groups is the incentive. |
 
 ## Open questions
 
-1. Who may be drawn: only the waiting operators, or the seated ones too (more mixing, but it disturbs the serving committee at its next epoch)? And how many go: always four, or as many as are waiting, up to seven?
-2. The other ways (a split at a size, voluntary founding), if the value-based draw is rejected.
-3. Join the smallest group, or the operator's choice?
+Decided on 14 Dec 2026: split at 8 after two whole epochs; the whole group is drawn, halved; a group below 4 rejoins the smallest other group; 2 of 3 only with one group left.
+
+1. Join the smallest group, or the operator's choice?
+2. Fees and earnings in a rejoin: earnings stay with each operator (they are per operator already); requests the rejoining group still holds are finished by its last committee. Anything else to carry over?
+3. The other ways (voluntary founding), if the value-based draw is rejected.
 4. Shape B's circuit budget: do `split` and `finishSplit` fit in the deploy, or do they need their own update?
 5. Bonds in shape A: an exception to the sit-out after leaving, for operators moving in a split? In shape A the draw has to be voluntary to follow, since one contract can't move operators into another.
 6. The bond floor and suggested weightings: from Preview data ("numbers wait for data").
