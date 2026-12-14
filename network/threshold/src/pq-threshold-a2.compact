@@ -1,0 +1,335 @@
+// Nightcast PQ threshold, option A2 (prototype only, not part of any Nightcast deployment).
+// Design: docs/PQ-THRESHOLD-A2.md. Compare option A: pq-threshold-a.compact, docs/PQ-THRESHOLD-A.md.
+//
+// A threshold network built only from SHA-256, like option A, but with nothing ever rebuilt or made
+// public when a member goes silent. It uses the combinatorial ("replicated") threshold PRF: one hash
+// key per group of t - 1 members, held by everyone outside that group.
+//   - The committee has n = 5 members and threshold t = 3. There are C(5, 2) = 10 subkeys k_s, one
+//     for each pair s = {a, b} of members. k_s is held by the three members outside the pair (its
+//     holders), so each member holds 6 subkeys.
+//   - Any 3 members together hold every subkey (a pair can't contain 3 members). Any 2 members miss
+//     the subkey of their own pair, which is held only by the other 3.
+//   - A request's value is SHA-256(domain, id, y_0, ..., y_9) with y_s = SHA-256(domain, k_s, id):
+//     every subkey's output, always all of them. Every k_s is fixed when the committee settles, so
+//     the value is fixed the moment the request is made, whoever answers and whenever.
+//   - No dealer and no key rebuild. Each subkey is built from a part that each of its 3 holders
+//     picks: k_s = SHA-256(domain, s, r_s,1, r_s,2, r_s,3), in holder order. When it deals, a member
+//     commits on chain to its part of each of its 6 subkeys, and sends each part to the subkey's two
+//     other holders off chain, encrypted with a post-quantum KEM (ML-KEM) in the operator software.
+//     A holder whose part from a co-holder doesn't match the commitment complains; the co-holder must
+//     then reveal that part on chain, or it is left out for the epoch (its parts count as zero).
+//     Revealing one part reveals nothing about a subkey, which needs all of its active holders' parts.
+//   - Once the committee is settled, any holder seals each subkey: it posts SHA-256(domain, s, k_s),
+//     proving in the circuit that k_s comes from the committed parts. Answers are then checked
+//     against that seal.
+//   - A silent member is simply not needed: each subkey has 3 holders, so as long as any 3 members
+//     answer, every output is filled in. Fewer than 3 can delay a value but never change it.
+//
+// What it gives up against option A: more outputs per request (10 instead of 5; for 4 of 7 it
+// would be 35 subkeys, 20 per member), and the number of subkeys grows fast with n, so it suits
+// small committees. What it gains: no key is ever exposed, no missing-member step, no recovery.
+// As in option A and today's network, any t = 3 members together could work out every value.
+//
+// One epoch, one fixed committee, no fees or bonds: enough to test the cryptography and the flow.
+// No admin key: nothing can be changed after deployment.
+
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// A member's secret, behind its member id. Only the id is ever shown.
+witness memberSecret(): Bytes<32>;
+// This member's own part of subkey s, when it deals.
+witness contribution(s: Uint<8>): Bytes<32>;
+// The three holders' parts of subkey s, in holder order (any value for a holder left out), when sealing.
+witness partsOf(s: Uint<8>): Vector<3, Bytes<32>>;
+// Subkey s, when a holder answers.
+witness subkey(s: Uint<8>): Bytes<32>;
+
+// Pair s = {a, b}, and its holders h1 < h2 < h3: the three members outside the pair.
+export struct Subset {
+  a: Uint<8>;
+  b: Uint<8>;
+  h1: Uint<8>;
+  h2: Uint<8>;
+  h3: Uint<8>;
+}
+
+export struct Request {
+  // Its number, from the counter: its outputs are kept under (number, subkey).
+  number: Uint<64>;
+  done: Boolean;
+  value: Bytes<32>;
+}
+
+// The committee: member ids 1..5, fixed at deployment.
+export ledger members: Map<Uint<8>, Bytes<32>>;
+// The 10 pairs and their holders, written once at deployment.
+export ledger subsets: Map<Uint<8>, Subset>;
+// The epoch's times (block time, seconds): deal before dealUntil; holders complain before
+// complainUntil; members answer complaints before settleUntil; sealing and requests from settleUntil on.
+export sealed ledger dealUntil: Uint<64>;
+export sealed ledger complainUntil: Uint<64>;
+export sealed ledger settleUntil: Uint<64>;
+// How far a requester's "now" may be from the block's time.
+export sealed ledger slack: Uint<64>;
+
+// Members that have dealt.
+export ledger dealt: Map<Uint<8>, Boolean>;
+// Member j's commitment to its part of subkey s, at cell(s, j).
+export ledger parts: Map<Field, Bytes<32>>;
+// Open complaints about member j's part of subkey s, at cell(s, j), and each member's count of them.
+export ledger complaints: Map<Field, Boolean>;
+export ledger openComplaints: Map<Uint<8>, Counter>;
+// Parts revealed on chain to answer a complaint, at cell(s, j).
+export ledger revealed: Map<Field, Bytes<32>>;
+// Each subkey's seal, SHA-256(domain, s, k_s).
+export ledger seals: Map<Uint<8>, Bytes<32>>;
+export ledger requests: Map<Bytes<32>, Request>;
+// Subkey s's output for the request numbered n, at outCell(n, s).
+export ledger outputs: Map<Field, Bytes<32>>;
+export ledger requestCount: Counter;
+
+constructor(ids: Vector<5, Bytes<32>>, start: Uint<64>, dealSecs: Uint<64>, complainSecs: Uint<64>, slackSecs: Uint<64>) {
+  for (const k of 0..5) {
+    members.insert((k + 1) as Uint<8>, disclose(ids[k]));
+    openComplaints.insertDefault((k + 1) as Uint<8>);
+  }
+  subsets.insert(0, Subset { a: 1, b: 2, h1: 3, h2: 4, h3: 5 });
+  subsets.insert(1, Subset { a: 1, b: 3, h1: 2, h2: 4, h3: 5 });
+  subsets.insert(2, Subset { a: 1, b: 4, h1: 2, h2: 3, h3: 5 });
+  subsets.insert(3, Subset { a: 1, b: 5, h1: 2, h2: 3, h3: 4 });
+  subsets.insert(4, Subset { a: 2, b: 3, h1: 1, h2: 4, h3: 5 });
+  subsets.insert(5, Subset { a: 2, b: 4, h1: 1, h2: 3, h3: 5 });
+  subsets.insert(6, Subset { a: 2, b: 5, h1: 1, h2: 3, h3: 4 });
+  subsets.insert(7, Subset { a: 3, b: 4, h1: 1, h2: 2, h3: 5 });
+  subsets.insert(8, Subset { a: 3, b: 5, h1: 1, h2: 2, h3: 4 });
+  subsets.insert(9, Subset { a: 4, b: 5, h1: 1, h2: 2, h3: 3 });
+  dealUntil = disclose((start + dealSecs) as Uint<64>);
+  complainUntil = disclose((start + dealSecs + complainSecs) as Uint<64>);
+  settleUntil = disclose((start + dealSecs + 2 * complainSecs) as Uint<64>);
+  slack = disclose(slackSecs);
+}
+
+// ------------------------------------------------------------------ the functions
+
+export pure circuit memberIdOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast-pq-t2:member:v0"), secret]);
+}
+
+// The commitment to member j's part r of subkey s.
+export pure circuit partCommitOf(s: Uint<8>, j: Uint<8>, r: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Field, Bytes<32>]>([pad(32, "nightcast-pq-t2:part:v0"), s as Field, j as Field, r]);
+}
+
+// Subkey s from its holders' parts, in holder order (zero for a holder left out).
+export pure circuit subkeyOf(s: Uint<8>, rs: Vector<3, Bytes<32>>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Vector<3, Bytes<32>>]>([pad(32, "nightcast-pq-t2:subkey:v0"), s as Field, rs]);
+}
+
+export pure circuit sealOf(s: Uint<8>, k: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Bytes<32>]>([pad(32, "nightcast-pq-t2:seal:v0"), s as Field, k]);
+}
+
+// A subkey's output for request id (the subkey itself is already bound to its pair).
+export pure circuit outputOf(k: Bytes<32>, id: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Bytes<32>]>([pad(32, "nightcast-pq-t2:output:v0"), k, id]);
+}
+
+export pure circuit valueOf(id: Bytes<32>, ys: Vector<10, Bytes<32>>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Vector<10, Bytes<32>>]>([pad(32, "nightcast-pq-t2:value:v0"), id, ys]);
+}
+
+export pure circuit idOf(number: Uint<64>, tag: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Bytes<32>]>([pad(32, "nightcast-pq-t2:id:v0"), number as Field, tag]);
+}
+
+pure circuit cell(s: Uint<8>, j: Uint<8>): Field {
+  return (s as Field) * 8 + (j as Field);
+}
+
+pure circuit outCell(n: Uint<64>, s: Uint<8>): Field {
+  return (n as Field) * 16 + (s as Field);
+}
+
+circuit assertMember(i: Uint<8>): [] {
+  assert(i >= 1 && i <= 5, "no such member");
+  assert(disclose(memberIdOf(memberSecret()) == members.lookup(i)), "not this member");
+}
+
+// Whether member j holds subkey s (s must be below 10).
+circuit holds(s: Uint<8>, j: Uint<8>): Boolean {
+  const sub = subsets.lookup(s);
+  return j == sub.h1 || j == sub.h2 || j == sub.h3;
+}
+
+// Whether member j takes part in this epoch: it dealt, and no complaint against it is left open
+// (a complaint left open past settleUntil leaves it out). Fixed from settleUntil on, since nothing
+// can deal, complain or answer a complaint after it, so every seal and request sees the same committee.
+circuit active(j: Uint<8>): Boolean {
+  return dealt.member(j) && openComplaints.lookup(j).read() == 0;
+}
+
+circuit activeCount(): Uint<8> {
+  return ((active(1) ? 1 : 0) + (active(2) ? 1 : 0) + (active(3) ? 1 : 0) + (active(4) ? 1 : 0) + (active(5) ? 1 : 0)) as Uint<8>;
+}
+
+// Holder h's part of subkey s as it counts in the subkey: checked against its commitment, or zero
+// for a holder left out.
+circuit partOrZero(s: Uint<8>, h: Uint<8>, r: Bytes<32>): Bytes<32> {
+  if (active(h)) {
+    assert(disclose(partCommitOf(s, h, r) == parts.lookup(cell(s, h))), "not a holder's committed part");
+    return r;
+  } else {
+    return default<Bytes<32>>;
+  }
+}
+
+// Subkey s's output for the request numbered n, once it is in.
+circuit outputAt(n: Uint<64>, s: Uint<8>): Bytes<32> {
+  assert(outputs.member(outCell(n, s)), "not every subkey's output is in yet");
+  return outputs.lookup(outCell(n, s));
+}
+
+// ------------------------------------------------------------------ dealing
+
+// Member j deals: commits to its part of each of the 6 subkeys it holds. The parts go to each
+// subkey's two other holders off chain (encrypted with ML-KEM in the operator software).
+export circuit deal(j: Uint<8>): [] {
+  const jj = disclose(j);
+  assertMember(jj);
+  assert(blockTimeLt(dealUntil), "the time for dealing is over");
+  assert(!dealt.member(jj), "this member has dealt");
+  for (const k of 0..10) {
+    const s = k as Uint<8>;
+    if (holds(s, jj)) {
+      parts.insert(cell(s, jj), disclose(partCommitOf(s, jj, contribution(s))));
+    }
+  }
+  dealt.insert(jj, true);
+}
+
+// Holder j says the part of subkey s it got from co-holder i doesn't match i's commitment (or
+// never came). One complaint is enough for a part: a second holder's is already answered by it.
+export circuit complain(s: Uint<8>, i: Uint<8>, j: Uint<8>): [] {
+  const ss = disclose(s);
+  const ii = disclose(i);
+  const jj = disclose(j);
+  assertMember(jj);
+  assert(ss < 10, "no such subkey");
+  assert(ii != jj, "a member doesn't complain about itself");
+  assert(holds(ss, ii) && holds(ss, jj), "only a subkey's holders complain about each other's parts");
+  assert(dealt.member(ii), "that member hasn't dealt");
+  assert(blockTimeGte(dealUntil) && blockTimeLt(complainUntil), "this isn't the time for complaints");
+  const c = cell(ss, ii);
+  assert(!revealed.member(c), "that part is already on chain");
+  if (!complaints.member(c)) {
+    complaints.insert(c, true);
+    openComplaints.lookup(ii).increment(1);
+  }
+}
+
+// A part on chain, checked against its commitment, while a complaint about it is open (before
+// settleUntil). Anyone may post it: it is the part's value that counts.
+export circuit revealPart(s: Uint<8>, i: Uint<8>, r: Bytes<32>): [] {
+  const ss = disclose(s);
+  const ii = disclose(i);
+  const rr = disclose(r);
+  const c = cell(ss, ii);
+  assert(parts.member(c), "no such part");
+  assert(partCommitOf(ss, ii, rr) == parts.lookup(c), "that isn't the committed part");
+  assert(complaints.member(c) && blockTimeLt(settleUntil), "that part isn't asked for");
+  complaints.remove(c);
+  openComplaints.lookup(ii).decrement(1);
+  revealed.insert(c, rr);
+}
+
+// Once the committee is settled, a holder seals subkey s: it posts sealOf(s, k_s), proving that k_s
+// comes from the active holders' committed parts. Only a holder can (it needs every part).
+export circuit seal(s: Uint<8>): [] {
+  const ss = disclose(s);
+  assert(ss < 10, "no such subkey");
+  assert(blockTimeGte(settleUntil), "the committee isn't settled yet");
+  assert(!seals.member(ss), "that subkey is sealed");
+  const sub = subsets.lookup(ss);
+  const p = partsOf(ss);
+  const k = subkeyOf(ss, [partOrZero(ss, sub.h1, p[0]), partOrZero(ss, sub.h2, p[1]), partOrZero(ss, sub.h3, p[2])]);
+  seals.insert(ss, disclose(sealOf(ss, k)));
+}
+
+// ------------------------------------------------------------------ requests
+
+// A request: its value is fixed now (every output is fixed by a subkey fixed at settling).
+// `now` is the caller's clock, within the slack of the block's time.
+export circuit request(tag: Bytes<32>, now: Uint<64>): Bytes<32> {
+  const at = disclose(now);
+  assert(at >= slack && blockTimeGte(at - slack) && blockTimeLt((at + slack) as Uint<64>), "that isn't the time now");
+  assert(blockTimeGte(settleUntil), "the committee isn't settled yet");
+  assert(activeCount() >= 3, "fewer than three members are active");
+  const n = requestCount.read();
+  const id = idOf(n, disclose(tag));
+  requestCount.increment(1);
+  requests.insert(id, Request { number: n, done: false, value: default<Bytes<32>> });
+  return id;
+}
+
+// Member j, a holder of subkey s, answers request id with s's output, proving it from the seal.
+export circuit answer(id: Bytes<32>, s: Uint<8>, j: Uint<8>): [] {
+  const rid = disclose(id);
+  const ss = disclose(s);
+  const jj = disclose(j);
+  assertMember(jj);
+  assert(requests.member(rid), "no such request");
+  assert(ss < 10, "no such subkey");
+  assert(holds(ss, jj), "this member doesn't hold that subkey");
+  assert(active(jj), "this member isn't in the committee");
+  assert(seals.member(ss), "that subkey isn't sealed yet");
+  const c = outCell(requests.lookup(rid).number, ss);
+  assert(!outputs.member(c), "already answered");
+  const k = subkey(ss);
+  assert(disclose(sealOf(ss, k) == seals.lookup(ss)), "not that subkey");
+  outputs.insert(c, disclose(outputOf(k, rid)));
+}
+
+// Member j answers request id for 6 subkeys at once (its own 6, normally), in one proof. An output
+// another holder already posted is posted again unchanged: each output is fixed by its seal.
+export circuit answerSix(id: Bytes<32>, j: Uint<8>, ss: Vector<6, Uint<8>>): [] {
+  const rid = disclose(id);
+  const jj = disclose(j);
+  const which = disclose(ss);
+  assertMember(jj);
+  assert(requests.member(rid), "no such request");
+  assert(active(jj), "this member isn't in the committee");
+  const n = requests.lookup(rid).number;
+  for (const x of 0..6) {
+    const s = which[x];
+    assert(s < 10, "no such subkey");
+    assert(holds(s, jj), "this member doesn't hold that subkey");
+    assert(seals.member(s), "that subkey isn't sealed yet");
+    const k = subkey(s);
+    assert(disclose(sealOf(s, k) == seals.lookup(s)), "not that subkey");
+    outputs.insert(outCell(n, s), disclose(outputOf(k, rid)));
+  }
+}
+
+// Anyone: once every subkey's output is in, the value.
+export circuit finalise(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "no such request");
+  const r = requests.lookup(rid);
+  assert(!r.done, "already finalised");
+  const n = r.number;
+  const v = valueOf(rid, [outputAt(n, 0), outputAt(n, 1), outputAt(n, 2), outputAt(n, 3), outputAt(n, 4),
+                          outputAt(n, 5), outputAt(n, 6), outputAt(n, 7), outputAt(n, 8), outputAt(n, 9)]);
+  requests.insert(rid, Request { ...r, done: true, value: v });
+  return v;
+}
+
+// A finalised request's value.
+export circuit valueFor(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "no such request");
+  const r = requests.lookup(rid);
+  assert(r.done, "that request has no value yet");
+  return r.value;
+}

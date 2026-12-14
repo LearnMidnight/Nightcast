@@ -1,9 +1,10 @@
 name: PQ threshold prototype
 
-# The hash-only threshold prototype (option A of docs/PQ.md; network/threshold/src/pq-threshold-a.compact):
-# compiles it with proving keys on Compact 0.36 (ledger 9, like the threshold network), prints each
-# circuit's size, and runs its in-memory check. Runs only when the prototype or this file changes,
-# and never deploys anything.
+# The hash-only threshold prototypes: option A of docs/PQ.md (network/threshold/src/pq-threshold-a.compact)
+# and option A2, the replicated-subkey version (pq-threshold-a2.compact, docs/PQ-THRESHOLD-A2.md).
+# Compiles both with proving keys on Compact 0.36 (ledger 9, like the threshold network), prints each
+# circuit's size side by side, and runs their in-memory checks. Runs only when a prototype or this
+# file changes, and never deploys anything.
 
 on:
   pull_request:
@@ -11,6 +12,9 @@ on:
       - 'network/threshold/src/pq-threshold-a.compact'
       - 'network/threshold/check/run-pq-a.sh'
       - 'network/threshold/check/pq-a-check.mjs'
+      - 'network/threshold/src/pq-threshold-a2.compact'
+      - 'network/threshold/check/run-pq-a2.sh'
+      - 'network/threshold/check/pq-a2-check.mjs'
       - '.github/workflows/pq-threshold.yml'
   workflow_dispatch:
 
@@ -54,17 +58,26 @@ jobs:
           (cd network && npm install --no-audit --no-fund)
 
       # Under `script` (a pseudo-terminal): compact prints each circuit's k and rows only on a terminal.
-      - name: Compile with proving keys, and run the check
+      - name: Option A, compile with proving keys and run the check
         run: |
           set -o pipefail
           script -qec "COMPACTC='compact compile' bash network/threshold/check/run-pq-a.sh" /dev/null | tee pq-a.log
+
+      - name: Option A2, compile with proving keys and run the check
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          script -qec "COMPACTC='compact compile' bash network/threshold/check/run-pq-a2.sh" /dev/null | tee pq-a2.log
 
       - name: Circuit sizes
         if: ${{ !cancelled() }}
         run: |
           {
-            echo "## PQ threshold prototype (Compact $COMPACT_TOOLCHAIN)"
-            echo '```'
-            sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r/\n/g' pq-a.log | grep -oE 'circuit "[^"]+" \(k=[0-9]+, rows=[0-9]+\)|[0-9]+ checks passed|FAILED.*|after [0-9]+ checks.*' | sort -u || true
-            echo '```'
+            echo "## PQ threshold prototypes (Compact $COMPACT_TOOLCHAIN)"
+            for opt in a a2; do
+              echo "### Option ${opt^^}"
+              echo '```'
+              [ -f "pq-$opt.log" ] && sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r/\n/g' "pq-$opt.log" | grep -oE 'circuit "[^"]+" \(k=[0-9]+, rows=[0-9]+\)|[0-9]+ checks passed|FAILED.*|after [0-9]+ checks.*|Exception:.*|error:.*' | sort -u || true
+              echo '```'
+            done
           } | tee -a "$GITHUB_STEP_SUMMARY"
