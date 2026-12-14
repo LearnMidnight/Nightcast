@@ -56,6 +56,11 @@
 #                                        150 by default) and started; it counts from the next epoch
 #   Then status, team-log, team-status, team-stop and team-start as usual, with PNET=replay (its
 #   members: house-1 and every independent that joined, kept in $DATA/members).
+#   PNET=retire bash pnet.sh compile     before init and deploy: compile this checkout's contract source
+#                                        into check/out-net-retire (never check/out-net, which the
+#                                        running networks use) and run its in-memory checks; the network
+#                                        then uses that build for every command. About 15 to 30 minutes:
+#                                        PNET=retire bash pnet.sh bg compile runs it in the background
 set -euo pipefail
 
 REPO=/root/Nightcast-preview
@@ -87,6 +92,8 @@ else
   esac
   MEMBERS="${MEMBERS:-$(cat "$DATA/members" 2>/dev/null || echo house-1)}"
   export NIGHTCAST_TNET_RECORD=$DATA/$PNET.json
+  # Its own compiled contract (made by `compile`), read by every command and operator started for it.
+  if [ -f "$DATA/build" ]; then export NIGHTCAST_TNET_BUILD="$(cat "$DATA/build")"; fi
 fi
 say() { echo "== $*"; }
 # Our own Preview node and indexer, when switched on (own-node on): read by every command and every operator started here.
@@ -170,6 +177,15 @@ case "${1:-}" in
   keys)
     node network/threshold/ops/keys.mjs operators --dir "$DATA" --count "${COUNT:-5}"
     ;;
+  compile)
+    [ -n "$PNET" ] || { echo "compile is for a second network (PNET=<name>): the main network's check/out-net is never compiled over" >&2; exit 2; }
+    [ -f "$NIGHTCAST_TNET_RECORD" ] && { echo "$PNET is deployed already: its compiled contract stays as it is" >&2; exit 1; }
+    mkdir -p "$DATA" && chmod 700 "$DATA"
+    rm -f "$DATA/build"
+    NIGHTCAST_TNET_OUT="out-net-$PNET" bash network/threshold/check/run-net.sh
+    echo "$REPO/network/threshold/check/out-net-$PNET" > "$DATA/build"
+    say "$PNET uses its own compiled contract: $(cat "$DATA/build") (check/out-net, the running networks', untouched). Next: PNET=$PNET bash $0 init"
+    ;;
   init)
     [ -n "$PNET" ] || { echo "init is for a second network: PNET=<name> bash $0 init" >&2; exit 2; }
     mkdir -p "$DATA" && chmod 700 "$DATA"
@@ -187,6 +203,7 @@ case "${1:-}" in
     [ -n "$PNET" ] || { echo "the main network is deployed already: deploy is for a second one (PNET=<name>)" >&2; exit 2; }
     [ -f "$DATA/pool-list.json" ] || { echo "not set up yet: PNET=$PNET bash $0 init" >&2; exit 1; }
     [ -f "$NIGHTCAST_TNET_RECORD" ] && { echo "$PNET is deployed already ($NIGHTCAST_TNET_RECORD)" >&2; exit 1; }
+    say "deploying the contract compiled in ${NIGHTCAST_TNET_BUILD:-$REPO/network/threshold/check/out-net}"
     proof_up
     exec 9>"$WALLET_LOCK"
     flock -n 9 || { echo "another pnet.sh command is using the Preview wallet: wait for it to finish" >&2; exit 1; }
@@ -235,7 +252,7 @@ case "${1:-}" in
     NIGHTCAST_PROOF_LOCK="$PROOF_LOCK" NIGHTCAST_DUST_LARGEST_FIRST=1 NIGHTCAST_REGISTER_NEW_NIGHT=1 node network/threshold/ops/ops.mjs do --network preview --wallet "$OPW" --dir "$DATA" --log "$DATA/proofs.jsonl" --proof-server-port "$PORT" --proof-container "$PROOF" "${@:2}"
     ;;
   bg)
-    case "${2:-}" in first|do|ask|coins) ;; *) echo "bg takes one of: first, ask, do, coins" >&2; exit 2 ;; esac
+    case "${2:-}" in first|do|ask|coins|compile) ;; *) echo "bg takes one of: first, ask, do, coins, compile" >&2; exit 2 ;; esac
     if ops_running; then echo "a run is already going: bash $0 log" >&2; exit 1; fi
     mkdir -p "$TEAM" && chmod 700 "$TEAM"
     echo "==== $(date -u '+%Y-%m-%d %H:%M:%S') UTC: pnet.sh ${*:2}" >> "$DATA/run.log"
@@ -246,7 +263,7 @@ case "${1:-}" in
     tail -n 6 "$DATA/run.log"
     ;;
   log)
-    if ops_running; then say "A run is going"; else say "Nothing is running"; fi
+    if ops_running; then say "A run is going"; elif pgrep -f "network/threshold/check/run-net[.]sh" >/dev/null; then say "A compile is going"; else say "Nothing is running"; fi
     if [ -f "$DATA/run.log" ]; then tail -n "${2:-40}" "$DATA/run.log"; else echo "no background run has been started yet"; fi
     ;;
   team-setup)
