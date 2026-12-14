@@ -934,6 +934,8 @@ ok(names(e8) === 'p12 c d p6 p7 f p9' && ledger().cursor === 9n, 'the next commi
 // ---- after the house has retired: sizes from the independents alone, and the house's keys are ordinary
 await deal(e8, [1, 2, 3, 4, 5, 6, 7]);
 ok((await finish(e8)) === true && ledger().current === 8n && ledger().houseRetired, 'epoch 8 serves, and the house stays retired');
+for (const [rid, q] of ledger().requests) if (!q.settled) await settle(rid); // the requests left open above, long past their deadlines
+ok(pendingNow() === 0n, 'the requests left open earlier are settled, so new ones can be made');
 {
   const before = snapshot(), t0 = now;
   const ringIds = () => { const out = []; for (let k = ledger().ringNext.lookup(0n); k !== 0n; k = ledger().ringNext.lookup(k)) out.push(everyone.get(hexOf(ledger().ringOp.lookup(k)))); return out; };
