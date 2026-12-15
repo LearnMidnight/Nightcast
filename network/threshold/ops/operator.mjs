@@ -46,7 +46,7 @@ import { parseArgs } from 'node:util';
 import { ecMulGenerator, encodeContractAddress } from '@midnight-ntwrk/compact-runtime';
 import { walletAddressOf } from '@nightcast/deploy';
 import {
-  BUILD, ROOT, T, ed25519Point, errorText, fromHex, hex, newOperatorFile, night, operatorFrom, poolIdOf, poolSign, poolSignatureFrom, readJson, readRecord, say, tn,
+  BUILD, ROOT, T, ed25519Point, errorText, fromHex, indexerHiccup, hex, newOperatorFile, night, operatorFrom, poolIdOf, poolSign, poolSignatureFrom, readJson, readRecord, say, tn,
   sleep, walletSeedFrom, writeSecret,
 } from './common.mjs';
 import { cellKeyOf, clock, phaseName, polynomialFor, positionOf, priorOf, seatKeyOf, shareKeyOf, shareOf, short } from './threshold.mjs';
@@ -520,7 +520,17 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
   const told = new Set();
   const tell = (key, text) => { if (!told.has(key)) { told.add(key); say(text); } };
   for (;;) {
-    const lNow = await read();
+    let lNow;
+    try {
+      lNow = await read();
+    } catch (e) {
+      // The indexer still not answering after read()'s own tries: wait a round and look again, rather than stop.
+      // (The runtime's watchdog still ends the process if the wallet itself stops showing signs of life.)
+      if (!indexerHiccup(e)) throw e;
+      tell(`hiccup:${Math.floor(Date.now() / 600_000)}`, `the indexer isn't answering properly (${errorText(e).slice(0, 120)}): looking again in ${every / 1000} s`);
+      await sleep(every);
+      continue;
+    }
     const all = duties(lNow, options());
     turns.offered(all.filter((x) => x.keeper).map((x) => x.key));
     const myTurn = (x) => !x.keeper || Date.now() >= turns.when(x.key, x.rank);

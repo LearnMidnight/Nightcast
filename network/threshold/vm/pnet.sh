@@ -291,8 +291,14 @@ case "${1:-}" in
       [ -f "$TEAM/$m/config.json" ] || { echo "$m has no folder yet: bash $0 team-setup" >&2; exit 1; }
       # One process per wallet: a member already running is left as it is.
       if pgrep -f "pnet-team-loop $TEAM/$m\$" >/dev/null || pgrep -f "operator[.]mjs run --home $TEAM/$m " >/dev/null; then echo "$m is running already"; continue; fi
+      # Several wallets syncing at once can make the indexer answer with errors (16 Dec 2026, after a VM
+      # restart): each member after the first starts STAGGER seconds after the one before (30 by default).
+      [ -n "$started" ] && sleep "${STAGGER:-30}"
       echo "==== $(date -u '+%Y-%m-%d %H:%M:%S') UTC: started" >> "$TEAM/$m.log"
-      NIGHTCAST_PROOF_LOCK="$PROOF_LOCK" nohup bash -c 'for n in $(seq 1 50); do node network/threshold/ops/operator.mjs run --home "$1" --every 120 --claim-at 0.05; code=$?; [ "$code" = 0 ] && exit 0; echo "== ended with code $code: starting again (start $((n + 1)) of 50)"; [ "$code" = 75 ] && sleep 20 || sleep 60; done' pnet-team-loop "$TEAM/$m" >> "$TEAM/$m.log" 2>&1 < /dev/null &
+      # Started again whenever it ends with an error, for as long as it takes: after 20 s when it stalled (75),
+      # after 60 s for its first few errors, then every 5 minutes, so an indexer that is down for a while
+      # neither ends the loop nor floods it. It ends only when the operator itself ends cleanly (0).
+      NIGHTCAST_PROOF_LOCK="$PROOF_LOCK" nohup bash -c 'n=0; while :; do n=$((n + 1)); node network/threshold/ops/operator.mjs run --home "$1" --every 120 --claim-at 0.05; code=$?; [ "$code" = 0 ] && exit 0; if [ "$code" = 75 ]; then p=20; elif [ "$n" -lt 5 ]; then p=60; else p=300; fi; echo "== ended with code $code: starting again in $p s (start $((n + 1)))"; sleep "$p"; done' pnet-team-loop "$TEAM/$m" >> "$TEAM/$m.log" 2>&1 < /dev/null &
       started="$started $m"
     done
     sleep 5

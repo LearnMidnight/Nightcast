@@ -26,6 +26,7 @@ import { parseArgs } from 'node:util';
 import { indexerPublicDataProvider } from '@midnight-ntwrk/midnight-js-indexer-public-data-provider';
 import { ContractState } from '@midnight-ntwrk/midnight-js-protocol/v9';
 import { blockfrostProjectId, compareFingerprints, connect, localFingerprints, onChainFingerprints } from '@nightcast/deploy';
+import { throughHiccups } from './hiccups.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The releases kept in the repository: network -> { contract, build: { url, sha256, bytes } }. */
@@ -51,7 +52,7 @@ export const chainFingerprints = async ({ network = 'preprod', contract, proofSe
   if (!proofServerPort && !proofServerUrl) proofServerUrl = process.env.NIGHTCAST_PROOF_SERVER_URL ?? 'http://127.0.0.1:6300';
   const session = await connect(network, { proofServerPort, proofServerUrl, projectId: blockfrostProjectId(network), waitForBlockfrost: true });
   try {
-    const r = await indexerPublicDataProvider(session.config.indexer, session.config.indexerWS).queryContractState(contract);
+    const r = await throughHiccups(() => indexerPublicDataProvider(session.config.indexer, session.config.indexerWS).queryContractState(contract), 'reading the contract\'s verifier keys');
     if (!r) throw new Error(`the indexer shows no contract at ${contract}`);
     return onChainFingerprints((r.contractState ?? r).deserialize({ v9: ContractState }));
   } finally {
