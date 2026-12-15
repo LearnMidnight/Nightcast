@@ -73,7 +73,7 @@ These principles decide trade-offs. When a change conflicts with one, the princi
   - **Track record builds up on chain.** From what every group's history already shows, such as missed or late answers.
   - **Each app sets its own weighting.** How much an app weighs bond against history is the app's choice, not hard-coded in Nightcast, so the contracts stay locked while apps can change their minds.
   - **Numbers wait for data.** The bond floor and suggested weightings will be set from real results on Preview.
-- **Still to specify.** When a group counts as full, how a split is triggered and checked on chain, and how a consumer finds and compares groups. [THRESHOLD.md](THRESHOLD.md) describes one network today; splitting is the design direction, not yet built. The design so far, with its open questions: [GROUPS.md](GROUPS.md).
+- **Specified, not yet built.** [GROUPS.md](GROUPS.md) is the one design for groups: a group of 8 or more splits in two after two whole epochs, drawn by its own value; a group below 4 rejoins another; an app names the group it trusts in each request; and splitting starts only after the house has retired. It merges the earlier notes (#103, #124, the first GROUPS.md and the merge section of [OPERATOR-ENTRY.md](OPERATOR-ENTRY.md)). [THRESHOLD.md](THRESHOLD.md) describes one network today.
 
 ## Roadmap to one Nightcast
 
@@ -83,5 +83,5 @@ The aim is one post-quantum Nightcast with both shielded and unshielded modes, s
 2. **Post-quantum VRF prototype.** A hash-only construction, ready for a post-quantum proof system ([#118](https://github.com/LearnMidnight/Nightcast/pull/118), draft).
 3. **Shielded payments and private draws.** An optional shielded fee path beside NIGHT, salted private draws in the SDK, and a probe contract to test it on Preview ([#119](https://github.com/LearnMidnight/Nightcast/pull/119), draft).
 4. **One contract.** A post-quantum threshold network that offers both modes, deployed locked, with Starfall and LunaSpin moved onto it.
-5. **Groups that split.** Full threshold groups splitting into new ones, and consumers choosing groups by bond size and track record (section 8).
+5. **Groups that split.** Full threshold groups splitting into new ones, and consumers choosing groups by bond size and track record (section 8). Proposed in [GROUPS.md](GROUPS.md): build it into the threshold network contract now, keyed by (group, epoch), so it carries over to the one contract in step 4.
 6. **Audit, then Mainnet** ([#15](https://github.com/LearnMidnight/Nightcast/issues/15), [#16](https://github.com/LearnMidnight/Nightcast/issues/16)).

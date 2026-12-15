@@ -95,11 +95,11 @@ Whether stake-pool backing stays as an extra signal apps can weigh (for example,
 
 Also from the call, and agreed there:
 
-- **A group needs three of four to sign.** Jack: "three from four". Below that a group can't run, as [GROUPS.md](GROUPS.md) already says (a group below four active operators stops opening epochs).
+- **A group needs three of four to sign.** Jack: "three from four". Below that a group can't run on its own ([GROUPS.md](GROUPS.md), "The smallest group").
 - **Merge instead of dying.** Jack: if a split of two groups of four loses an operator, the two can be combined back into one group, instead of the smaller one stopping and voiding its requests.
 - **A buffer before splitting again.** Suggested on the call, and Jack agreed ("Yeah, okay, that sounds good"): after a merge, a group waits before it can split again, so it doesn't flip between merging and splitting as one operator comes and goes. A buffer in epochs, sealed at deployment. The length is open.
 
-How a merge is triggered and checked on chain (who may send it, which groups may merge, and what happens to each group's open requests and key) still has to be written into [GROUPS.md](GROUPS.md), after #136 lands, since that PR also changes GROUPS.md.
+How a merge works on chain is now written into [GROUPS.md](GROUPS.md), "When a group shrinks: rejoin and the buffer": a group below four rejoins the smallest other group at its next epoch (anyone sends `rejoin`), its last committee finishes the requests it holds, and the group that takes it in waits out its split wait again plus a sealed buffer before it can split. The buffer's length is still open there.
 
 ## Open questions for Jack
 
@@ -110,7 +110,7 @@ How a merge is triggered and checked on chain (who may send it, which groups may
 5. **The stake pool rule:** does probation replace it, or sit beside it as a second way in? If beside it, do pool-backed operators skip probation, and do apps see who is pool-backed?
 6. **Rejoining:** no new probation for an operator that left in good standing?
 7. **A practice ceremony:** should a candidate also take part in one practice key ceremony with other candidates before admission? Shadow answers show uptime and correct shares, but not dealing.
-8. **Merge rules:** which groups may merge, and the buffer before a merged group may split again.
+8. **Merge rules:** settled in [GROUPS.md](GROUPS.md) (rejoin the smallest other group); only the buffer's length is still open, and it is listed there.
 
 ## Next
 

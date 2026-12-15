@@ -126,6 +126,8 @@ After that:
 
 Before the house retires, nothing changes: the table above applies, the house fills the seats independents can't, and its operators register again at once.
 
+**Beyond seven independents** the network grows into groups rather than a longer queue: a group of 8 or more splits in two, and a group below 4 rejoins another. That is designed, not built, in [GROUPS.md](GROUPS.md); splitting starts only after the house has retired.
+
 ### Watching it happen on Preview
 
 A network of its own (`PNET=retire`), deployed from the merged contract, beside the running ones. `compile` builds the contract into `check/out-net-retire`, never over `check/out-net`, which the main Preview network and the re-enactment are served by; every command with `PNET=retire` then uses that build. Times are the shortest the contract allows (5-hour epochs). Keep the heavy steps (compile, deploy, joins) out of 19:30–21:30 Brisbane and away from Starfall's draw times.
