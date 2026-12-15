@@ -1,13 +1,13 @@
 # Groups: one threshold network, many groups
 
-Status: **design, ready to build; nothing built yet.** This is the one place for how Nightcast's threshold network grows into several groups. It merges and replaces four earlier write-ups, which disagreed in places:
+Status: **design, agreed and ready to build; nothing built yet.** This is the one place for how Nightcast's threshold network grows into several groups. It merges and replaces four earlier write-ups, which disagreed in places:
 
 - the first GROUPS.md (#135) and Jack's split and rejoin rules (#138), 14 Dec 2026;
 - [#103](https://github.com/LearnMidnight/Nightcast/issues/103), "parallel committees", 29 Nov 2026;
 - [#124](https://github.com/LearnMidnight/Nightcast/issues/124), "apps choose a group by bond size and track record", 13 Dec 2026;
 - the merging section of [OPERATOR-ENTRY.md](OPERATOR-ENTRY.md) (#137), from the 14 Dec call.
 
-[What changed from the earlier write-ups](#what-changed-from-the-earlier-write-ups) lists every clash and how it is settled. Each rule below says whether Jack **decided** it or it is **proposed** here.
+[What changed from the earlier write-ups](#what-changed-from-the-earlier-write-ups) lists every clash and how it is settled. Every rule below was decided by Jack: on 13 Dec (#124), on 14 Dec (the split and rejoin rules) and on 15 Dec (the rest, and the buffer's length).
 
 ## Why groups
 
@@ -29,29 +29,29 @@ Status: **design, ready to build; nothing built yet.** This is the one place for
 
 | | Rule | |
 |---|---|---|
-| **When splitting starts** | Only after the house has retired | proposed |
-| **The smallest group** | 4 operators, a 3 of 4 committee | decided |
-| **Split** | 8 or more active operators for 2 whole epochs; the count falling to 7 restarts the wait | decided |
-| **How it divides** | The whole group, in two halves: the new group takes half rounded down (8 gives 4 + 4, 9 gives 5 + 4) | decided |
-| **Who goes** | Drawn by the group's own value: a frozen list, one forced request, a shuffle; every other ring place if that request goes void | decided |
-| **Rejoin (merge)** | A group below 4 moves its members into the smallest other group at its next epoch | decided |
-| **Buffer after a merge** | The group that takes them in can't split again until a buffer has passed: its 2-epoch wait starts at the merge, plus a sealed extra length | buffer decided, length open |
-| **Last resort** | Only with one group left: 2 of 3, and nothing below 3 | decided |
-| **Joining** | A new operator joins the smallest group still below 7; if none is, the smallest group | proposed |
-| **Who answers a request** | The group the app names in the request | proposed, follows from #124 |
+| **When splitting starts** | Only after the house has retired | decided 15 Dec |
+| **The smallest group** | 4 operators, a 3 of 4 committee | decided 14 Dec |
+| **Split** | 8 or more active operators for 2 whole epochs; the count falling to 7 restarts the wait | decided 14 Dec |
+| **How it divides** | The whole group, in two halves: the new group takes half rounded down (8 gives 4 + 4, 9 gives 5 + 4) | decided 14 Dec |
+| **Who goes** | Drawn by the group's own value: a frozen list, one forced request, a shuffle; every other ring place if that request goes void | decided 14 Dec |
+| **Rejoin (merge)** | A group below 4 moves its members into the smallest other group at its next epoch | decided 14 Dec |
+| **Buffer after a merge** | The group that takes them in can't split again until its 2-epoch wait, started afresh at the merge, and a further 2 epochs have passed | decided 14 and 15 Dec |
+| **Last resort** | Only with one group left: 2 of 3, and nothing below 3 | decided 14 Dec |
+| **Joining** | A new operator joins the smallest group still below 7; if none is, the smallest group | decided 15 Dec |
+| **Who answers a request** | The group the app names in the request | decided 15 Dec, following #124 |
 
 So each group cycles: born at 4 or more, grows to 7, reaches 8, waits 2 epochs, splits, and each half grows again. A group that shrinks below 4 folds back into another.
 
 ## Before the house retires: one group
 
-Splitting starts **only once the house has retired** (proposed). Before that there is one group, sized as [THRESHOLD.md](THRESHOLD.md) says: 1 of 1 with the house alone, then 3 of 4, 3 of 5, 4 of 6 and 4 of 7, the house filling the seats independents can't. The house retires for good the first time a committee with no house seat serves, which happens at 7 independents. So the first possible split, at 8 independents, always comes after the house has gone. This rule just makes that certain:
+Splitting starts **only once the house has retired** (decided 15 Dec). Before that there is one group, sized as [THRESHOLD.md](THRESHOLD.md) says: 1 of 1 with the house alone, then 3 of 4, 3 of 5, 4 of 6 and 4 of 7, the house filling the seats independents can't. The house retires for good the first time a committee with no house seat serves, which happens at 7 independents. So the first possible split, at 8 independents, always comes after the house has gone. This rule just makes that certain:
 
 - **No house operator ever counts toward a split,** and no house seat ever exists in a group made by a split.
 - After retirement the house's keys are ordinary keys ([THRESHOLD.md](THRESHOLD.md), "The house retires"), so they join groups like anyone else, with a pool of their own.
 
 ## Joining a group
 
-A newly registered operator, once linked to its pool, joins **the group with the fewest active operators that is still below 7** (proposed). If every group has 7 or more, it joins the smallest group and waits its turn there; that group now has 8 or more, and two whole epochs later it splits.
+A newly registered operator, once linked to its pool, joins **the group with the fewest active operators that is still below 7** (decided 15 Dec). If every group has 7 or more, it joins the smallest group and waits its turn there; that group now has 8 or more, and two whole epochs later it splits.
 
 - **Why the contract picks, not the operator:** an operator choosing its group could crowd colluders into one. The smallest-group rule fills new groups quickly and keeps groups even.
 - **Ties:** the older group (the lower group number).
@@ -89,7 +89,7 @@ Jack, 14 Dec: "why cant nightcast deside who splits using the vrf". Ring order a
 - **Bonds and earnings** belong to each operator, not to the group, so they move with it untouched.
 - **Who sends it:** anyone, with `rejoin`, once the group is below 4 at an epoch boundary. A small bounty, as for `split`.
 
-**The buffer after a merge (decided on the call; length open):** the group that takes members in can't split again straight away, so it doesn't flip between merging and splitting as one operator comes and goes. Its two-epoch split wait starts afresh at the merge, and a further buffer, sealed at deployment, is added on top. Suggested: 2 epochs, so a merged group waits at least 4 epochs before it can split again.
+**The buffer after a merge (decided: the buffer on the 14 Dec call, 2 epochs on 15 Dec):** the group that takes members in can't split again straight away, so it doesn't flip between merging and splitting as one operator comes and goes. Its two-epoch split wait starts afresh at the merge, and a further **2 epochs**, sealed at deployment, are added on top. So a merged group waits at least 4 epochs before it can split again.
 
 **One thing to expect:** a group of 3 rejoining a group of 7 makes 10. After the buffer it may split again (into 5 + 5), drawn afresh. That is the design working, not flapping.
 
@@ -97,7 +97,7 @@ Jack, 14 Dec: "why cant nightcast deside who splits using the vrf". Ring order a
 
 ## Who answers a request
 
-**The app names the group in the request** (proposed, following #124): `request(group, tag, …)` and `requestFor(group, tag, …)`. The group is part of the public request, so anyone can see which group an app trusted for each draw.
+**The app names the group in the request** (decided 15 Dec, following #124): `request(group, tag, …)` and `requestFor(group, tag, …)`. The group is part of the public request, so anyone can see which group an app trusted for each draw.
 
 This replaces #103's idea of assigning a group from the request's id, for two reasons:
 1. **#124 decided that apps choose,** by bond and track record, by their own weighting.
@@ -136,7 +136,7 @@ Groups keep their own epoch schedules, so their handovers are naturally staggere
 
 ## The build: one contract, many groups
 
-**Proposed: build it into the threshold network contract now** (the house-retires version, [THRESHOLD.md](THRESHOLD.md)), rather than waiting for the post-quantum "one contract" (roadmap step 4). Everything keyed by epoch becomes keyed by **(group, epoch)**. That layout carries straight over to the post-quantum contract, and #103's advice holds: design it in before the audit, when it is cheap.
+**Decided (15 Dec): build it into the threshold network contract now** (the house-retires version, [THRESHOLD.md](THRESHOLD.md)), rather than waiting for the post-quantum "one contract" (roadmap step 4). Everything keyed by epoch becomes keyed by **(group, epoch)**. That layout carries straight over to the post-quantum contract, and #103's advice holds: design it in before the audit, when it is cheap.
 
 **State:**
 - committees, seats, commitments, parcels, aggregates and finished dealers keyed by (group, epoch);
@@ -173,7 +173,7 @@ That is 23 circuits, up from 20. Deploying already happens in parts (10 circuits
 | When to split | On demand and spare operators, with hysteresis, probably from 15 operators (#103) | 8 or more for 2 whole epochs | Jack decided, 14 Dec; it uses only what the chain shows, and needs no demand estimate |
 | Who answers a request | A group picked from the request's id (#103) | The group the app names | #124 decided apps choose; an id rule can be steered by trying tags anyway |
 | A shrinking group | Stops opening epochs (first GROUPS.md); merges back (OPERATOR-ENTRY.md) | Rejoins the smallest other group | Jack decided, 14 Dec; the same idea as the merge |
-| Splitting again after a merge | The 2-epoch wait is enough (GROUPS.md); a buffer (call) | The wait restarts at the merge, plus a sealed buffer | Jack agreed to a buffer on the call; its length is open |
+| Splitting again after a merge | The 2-epoch wait is enough (GROUPS.md); a buffer (call) | The wait restarts at the merge, plus 2 more epochs | Jack agreed to a buffer on the call and to 2 epochs on 15 Dec |
 | The house in new groups | Open question (GROUPS.md) | Never: splitting starts only after the house retires | The first split comes after retirement anyway; this makes it a rule |
 | Which shape | B as the target inside the post-quantum contract, A as a trial (GROUPS.md) | B, built into the threshold contract now | Jack wants the groups threshold VRF built; the (group, epoch) layout carries over |
 
@@ -201,16 +201,13 @@ That is 23 circuits, up from 20. Deploying already happens in parts (10 circuits
 
 ## Open questions
 
-1. **The buffer's length** after a merge. Suggested: 2 epochs on top of the restarted 2-epoch wait.
-2. **The bounties** for `split`, `finishSplit` and `rejoin`: suggested the same as the finalise bounty.
-3. **Joining:** the smallest group below 7, as proposed, or should an operator be able to ask for a group?
-4. **Bond floor and weightings:** from Preview data.
-5. **Paying two groups for one request** (two values combined) for extra assurance: later, if an app asks for it (#103).
-6. **Probation** ([OPERATOR-ENTRY.md](OPERATOR-ENTRY.md)): admitted operators join by the same joining rule; nothing here depends on whether probation is adopted.
+1. **The bounties** for `split`, `finishSplit` and `rejoin`: suggested the same as the finalise bounty.
+2. **Bond floor and weightings:** from Preview data.
+3. **Paying two groups for one request** (two values combined) for extra assurance: later, if an app asks for it (#103).
+4. **Probation** ([OPERATOR-ENTRY.md](OPERATOR-ENTRY.md)): admitted operators join by the same joining rule; nothing here depends on whether probation is adopted.
 
 ## Next
 
-1. Jack agrees the proposed rules (splitting only after retirement, joining the smallest group, the app naming the group, building it into the threshold contract now) and the buffer's length.
-2. Write the in-memory checks above, then the contract change, compiled and checked in CI (`threshold-net.yml`).
-3. A `PNET=groups` network on Preview, and the split tests added to the test plan.
-4. A cryptographer's and an auditor's review before Mainnet, as for everything in the threshold network.
+1. Write the in-memory checks above, then the contract change, compiled and checked in CI (`threshold-net.yml`).
+2. A `PNET=groups` network on Preview, and the split tests added to the test plan.
+3. A cryptographer's and an auditor's review before Mainnet, as for everything in the threshold network.
