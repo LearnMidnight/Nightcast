@@ -106,3 +106,11 @@ export const rejoinPriors = (l, g, h) => {
   const priors = ringOf(l, g).map((p) => { const b = priorAmong(into, p); into.push(p); return b; });
   return [...priors, 0n, 0n, 0n].slice(0, 3);
 };
+
+/**
+ * The arguments for `request` and `openEpoch` on whichever contract this ledger is from: contracts deployed before
+ * groups (the Preview networks of 15 Dec 2026 and before) take no group; from 16 Dec `request` names the group (step
+ * 1), and `openEpoch` too once groups keep their own epochs (step 2).
+ */
+export const requestArgs = (l, group, ...rest) => (l.groups !== undefined ? [BigInt(group), ...rest] : rest);
+export const openEpochArgs = (l, group, now) => (hasGroups(l) ? [BigInt(group), now] : [now]);

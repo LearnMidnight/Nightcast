@@ -82,7 +82,7 @@ import {
   cellKeyOf, clock, isZero, modn, phaseName, polynomialFile as polynomialFileIn, polynomialFor as polynomialForIn, positionOf, priorOf,
   seatKeyOf, seatedIn as seatedInWith, shareOf, short,
 } from './threshold.mjs';
-import { groupViews, hasGroups, ringOf } from './group-view.mjs';
+import { groupViews, hasGroups, openEpochArgs, requestArgs, ringOf } from './group-view.mjs';
 import { openRuntime } from './runtime.mjs';
 
 const { values, positionals } = parseArgs({
@@ -247,7 +247,7 @@ if (mode === 'status') {
         // A run that stopped goes on with the ceremony it left: only one can be running.
         const running = before !== lb.current ? lb.committees.lookup(before).phase : undefined;
         if (running === T.Phase.seating || running === T.Phase.dealing) { say(`epoch ${before} is already open (${phaseName(running)}): going on with it`); continue; }
-        const r = await call('openEpoch', 'openEpoch', async () => (await anyone()).callTx.openEpoch(lb.group ?? 1n, stamp(lead)));
+        const r = await call('openEpoch', 'openEpoch', async () => (await anyone()).callTx.openEpoch(...openEpochArgs(lb, lb.group ?? 1n, stamp(lead))));
         if (r.private?.result === 0n) { say('no committee of an allowed size can be made: nothing was opened'); continue; }
         await shown((x) => x.opened > before, 'the new epoch');
         const l = await read();
@@ -306,7 +306,7 @@ if (mode === 'status') {
         const tag = new Uint8Array(32);
         tag.set(new TextEncoder().encode(String(a ?? 'test')).subarray(0, 32));
         const group = BigInt(values.group); // the group asked (--group, 1 if not given)
-        await call(`request "${a ?? 'test'}" of group ${group} (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(group, tag, stamp(lead), { bytes: meBytes }));
+        await call(`request "${a ?? 'test'}" of group ${group} (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(...requestArgs(before, group, tag, stamp(lead), { bytes: meBytes })));
         await shown((x) => x.nextRequest > before.nextRequest, 'the request');
         const l = await read();
         let rid, q;

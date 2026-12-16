@@ -51,7 +51,7 @@ import {
 } from './common.mjs';
 import { cellKeyOf, clock, phaseName, polynomialFor, positionOf, priorOf, seatKeyOf, shareKeyOf, shareOf, short } from './threshold.mjs';
 import { duties } from './duties.mjs';
-import { hasGroups, inGroup, inOwnGroup, pickGroupOf } from './group-view.mjs';
+import { hasGroups, inGroup, inOwnGroup, openEpochArgs, pickGroupOf } from './group-view.mjs';
 import { keeperClock } from './turns.mjs';
 import { openRuntime, readContract } from './runtime.mjs';
 import { checkAgainstChain, readRelease } from './bundle.mjs';
@@ -492,7 +492,7 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
     } else if (d.circuit === 'openEpoch') {
       const g = d.group ?? 1n;
       const before = inGroup(l, g).opened;
-      const r = await call(d.what, 'openEpoch', async () => (await anyone()).callTx.openEpoch(g, stamp()));
+      const r = await call(d.what, 'openEpoch', async () => (await anyone()).callTx.openEpoch(...openEpochArgs(l, g, stamp())));
       if (r.private?.result === 0n) {
         say('  no committee of an allowed size can be made yet: trying again in an hour');
         notBefore.set(d.key, Date.now() + 3_600_000);
