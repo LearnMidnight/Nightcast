@@ -71,9 +71,9 @@ const decode = (b) => {
 /** A stake pool: an Ed25519 key pair, its key as a point, and its id in the contract. */
 const pool = (name) => { const k = generateKeyPairSync('ed25519'); const key = decode(Buffer.from(k.publicKey.export({ format: 'jwk' }).x, 'base64url')); return { name, secret: k.privateKey, key, id: P.pureCircuits.poolIdOf(key) }; };
 const signed = (p, msg) => { const g = sign(null, Buffer.from(msg), p.secret); return { r: decode(g.subarray(0, 32)), s: le(g.subarray(32)) }; };
-// The contract's list: twelve pools, in batches of eight, each batch committed to with the ones
+// The contract's list: sixteen pools, in batches of eight, each batch committed to with the ones
 // after it. The contract is deployed with the first commitment.
-const POOLS = Array.from({ length: 12 }, (_, k) => pool(`pool${k}`));
+const POOLS = Array.from({ length: 16 }, (_, k) => pool(`pool${k}`));
 const UNLISTED = pool('unlisted');
 const ZERO = new Uint8Array(32);
 const BATCHES = [];
@@ -131,7 +131,11 @@ const UNTIL = 1_900_000_000n; // a signature good until long after these checks 
 const linkMessage = (o, p, revoke = false, until = UNTIL) => P.pureCircuits.linkMessageOf(SELF(), o.id, ledger().poolLinks.member(p.id) ? ledger().poolLinks.lookup(p.id) : 0n, revoke, until);
 /** A pool's place in the list (0: not loaded), and the occupied place in the ring just before place i. */
 const placeIn = (p) => (ledger().listed.member(p.id) ? ledger().listed.lookup(p.id) : 0n);
-const prior = (i) => { let best = 0n; for (const [k] of ledger().ringOp) if (k < i && k > best) best = k; return best; };
+/** The group an operator joining now goes to (pickGroup in the contract): the smallest live group that isn't splitting, the older on a tie. */
+const liveGroup = (g) => g >= 1n && g <= raw().groups && !raw().closed.member(g);
+const pickGroup = (skip = 0n) => { let best = 0n, bn = 0n; for (let g = 1n; g <= 16n; g++) { if (g === skip || !liveGroup(g) || raw().splitting.member(g)) continue; const n = raw().independentsOf.lookup(g); if (best === 0n || n < bn) { best = g; bn = n; } } return best; };
+const groupOf = (o) => raw().operators.lookup(o.id ?? o).group;
+const prior = (i, g = pickGroup()) => { let best = 0n; for (const [k, id] of raw().ringOp) if (k < i && k > best && groupOf(id) === g) best = k; return best; };
 const link = (o, p = o.pool, sig = signed(p, linkMessage(o, p)), hint = prior(placeIn(p)), by = o, until = UNTIL) => call('linkPool', [o.id, sig, p.key, false, BigInt(now), hint, until], { op: by.op });
 const revoke = (o, p = o.pool, sig = signed(p, linkMessage(o, p, true)), until = UNTIL) => call('linkPool', [o.id, sig, p.key, true, BigInt(now), 0n, until]);
 const loadPools = (b) => call('loadPools', [b.ids, b.next]);
@@ -172,9 +176,9 @@ const sharesOf = (e, polys) => seated(e).map((o, k) => {
 });
 const shareKeyOnChain = (e, i) => { const A = [0, 1, 2, 3].map((k) => ledger().aggregate.lookup(P.pureCircuits.seatKey(e, BigInt(k)))); return P.pureCircuits.evalCommitments(A[0], A[1], A[2], A[3], BigInt(i)); };
 /** A request to the serving committee; everyone answers; every t-set finalises to one value. */
-const everySubset = async (e, polys, sk, tag) => {
+const everySubset = async (e, polys, sk, tag, group = 1n) => {
   const c = ledger().committees.lookup(e);
-  const rid = await ask(tag);
+  const rid = await ask(tag, {}, group);
   const req = ledger().requests.lookup(rid);
   const groupSk = mod([...polys.values()].reduce((s, a) => s + a[0], 0n)); // nobody holds this: for the check only
   const expected = P.pureCircuits.outputOf(rt.ecMul(req.point, mod(D * groupSk)));
@@ -196,15 +200,22 @@ const books = (what) => {
   for (const [id] of l.operators) slotsHeld += l.bonds.lookup(id).read();
   for (const [, r] of l.requests) atoms += r.fee;
   for (const [, v] of l.earned) atoms += v;
-  // and the ring: in list order, each place held by its pool's active operator, as many as are counted
-  let inRing = 0n, last = 0n, sound = true;
-  for (let k = l.ringNext.lookup(0n); k !== 0n; k = l.ringNext.lookup(k)) {
-    const id = l.ringOp.lookup(k), o = l.operators.lookup(id);
-    sound &&= k > last && l.ringPrev.lookup(k) === last && o.active && !o.house && l.poolOf.member(id) && l.listed.lookup(l.poolOf.lookup(id)) === k;
-    last = k;
-    inRing++;
+  // and every group's ring: in list order, each place held by its pool's active operator of that group, as many as are counted
+  let sound = true, everywhere = 0n, live = 0n;
+  for (let g = 1n; g <= raw().groups; g++) {
+    const v = inGroup(raw(), g);
+    let inRing = 0n, last = 0n;
+    for (let k = v.ringNext.lookup(0n); k !== 0n; k = v.ringNext.lookup(k)) {
+      const id = l.ringOp.lookup(k), o = l.operators.lookup(id);
+      sound &&= k > last && v.ringPrev.lookup(k) === last && o.active && !o.house && o.group === g && l.poolOf.member(id) && l.listed.lookup(l.poolOf.lookup(id)) === k;
+      last = k;
+      inRing++;
+    }
+    sound &&= v.ringPrev.lookup(0n) === last && inRing === v.independents && (v.cursor === 0n || l.ringOp.member(v.cursor)) && (!raw().closed.member(g) || inRing === 0n);
+    everywhere += inRing;
+    if (!raw().closed.member(g)) live++;
   }
-  sound &&= l.ringPrev.lookup(0n) === last && inRing === l.independents && (l.cursor === 0n || l.ringOp.member(l.cursor));
+  sound &&= everywhere === BigInt([...l.ringOp].length) && live === raw().liveGroups;
   let houseUp = 0n;
   for (const h of H) if (l.operators.member(h.id) && l.operators.lookup(h.id).active && l.operators.lookup(h.id).house) houseUp++;
   ok(balance === slotsHeld * SLOT + atoms && sound && houseUp === l.houseActive, `${what}: the NIGHT the contract holds is exactly the bonds, the forfeited penalties, the fees requests hold, unclaimed earnings and dust; and the ring and the counts are in order`);
@@ -953,7 +964,7 @@ await fill(e8);
 ok(names(e8) === 'p12 c d p6 p7 f p9' && ledger().cursor === 9n, 'the next committee starts with the two that waited, then goes round past the start of the list: everyone sits in turn, and nobody twice in one committee');
 
 // ---- after the house has retired: sizes from the independents alone, and the house's keys are ordinary
-await deal(e8, [1, 2, 3, 4, 5, 6, 7]);
+const q8 = await deal(e8, [1, 2, 3, 4, 5, 6, 7]);
 ok((await finish(e8)) === true && ledger().current === 8n && ledger().houseRetired, 'epoch 8 serves, and the house stays retired');
 for (const [rid, q] of ledger().requests) if (!q.settled) await settle(rid); // the requests left open above, long past their deadlines
 for (const [oid, o] of ledger().operators) if (o.active) await call('topUp', [oid, 10n]); // void ones cost the seats bond: top up, so nobody is stood down below
@@ -1003,6 +1014,127 @@ ok(pendingNow() === 0n, 'the requests left open earlier are settled (and every b
   books('after a house key registered as an ordinary operator');
   now = t0;
   restore(before);
+}
+// ---- groups: a split at eight, drawn by the group's own value; joining; rejoining (docs/GROUPS.md)
+{
+  const before = snapshot(), t0 = now;
+  const view = (g) => inGroup(raw(), g);
+  const ringOf = (g) => { const v = view(g), out = []; for (let k = v.ringNext.lookup(0n); k !== 0n; k = v.ringNext.lookup(k)) out.push(k); return out; };
+  const placesOf = (g) => ringOf(g).join(' ');
+  const opOf = (place) => everyone.get(hexOf(raw().ringOp.lookup(place)));
+  const bucketAt = (t) => (BigInt(t) + ANSWER) / ANSWER;
+  const splitNow = (g = 1n) => call('split', [g, BigInt(now), bucketAt(now)]);
+  const openG = (g) => call('openEpoch', [g, dl()]);
+  const sk8 = sharesOf(8n, q8);
+  const newcomer = (name, k) => { const o = operator(name); o.pool = POOLS[k]; everyone.set(hexOf(o.id), o); return o; };
+  const n13 = newcomer('n13', 12), n14 = newcomer('n14', 13), n15 = newcomer('n15', 14);
+  ok(placesOf(1n) === '3 4 6 7 8 9 10 12' && raw().bigRun.lookup(1n) === 2n && raw().needRun.lookup(1n) === 2n,
+    'since the house retired, two epochs have begun serving with eight or more in the ring: group 1 has had its two');
+  await fails(splitNow(), /between epochs/, 'a group splits only between epochs: not while its serving epoch is still in its length');
+  now = Number(ledger().committees.lookup(8n).since + EPOCH);
+  {
+    const s0 = snapshot();
+    await leave(opOf(12n));
+    await fails(splitNow(), /from eight/, 'with seven in the ring there is no split');
+    await register(n13);
+    ok(ledger().independents === 8n && raw().bigRun.lookup(1n) === 0n, 'and the count falling to seven started the wait again: back at eight, the group has waited no epochs');
+    await fails(splitNow(), /enough whole epochs/, 'so it must wait two more whole epochs');
+    restore(s0);
+  }
+  const sid = await splitNow();
+  const sreq = ledger().requests.lookup(sid);
+  ok(hexOf(raw().splitting.lookup(1n)) === hexOf(sid) && sreq.group === 1n && sreq.epoch === 8n && sreq.fee === 0n && hexOf(sreq.tag) === hexOf(P.pureCircuits.splitTagOf(1n, 1n))
+    && hexOf(sreq.requester) === hexOf(P.pureCircuits.contractRequesterOf(SELF())) && raw().splits === 1n && pendingNow() === 1n,
+    "split asks the group's serving committee for one value: a tag fixed by the group and the split's number, this contract as the requester, and no fee");
+  await fails(leave(opOf(3n)), /while it is splitting/, 'while the group is splitting, nobody leaves its ring');
+  await fails(register(n15), /every group is splitting/, 'nor joins it: with no other group, a new operator registers but waits for its pool to be linked');
+  await fails(openG(1n), /is splitting/, 'and the group opens no epoch');
+  await fails(splitNow(), /is splitting/, 'one split at a time');
+  await fails(call('finishSplit', [1n, 0n, 0n]), /settled first/, "the split can't be finished before its request is settled");
+  const atSplit = snapshot(), tSplit = now;
+
+  // drawn by the value
+  for (const i of [1, 2, 3, 4]) await call('answer', [sid, BigInt(i)], { sk: sk8[i - 1] });
+  const value = await fin(sid, [1, 2, 3, 4]);
+  now += Number(ANSWER) + 1;
+  await settle(sid);
+  const ranked = ringOf(1n).map((p) => ({ p, r: P.pureCircuits.splitRankOf(value, p) })).sort((a, b) => (a.r === b.r ? (a.p < b.p ? -1 : 1) : a.r < b.r ? -1 : 1));
+  const cut = ranked[3];
+  const goers = ranked.slice(0, 4).map((x) => x.p).sort((a, b) => (a < b ? -1 : 1)).join(' ');
+  await fails(call('finishSplit', [1n, ranked[4].r, ranked[4].p]), /half the group/, 'a cut that would send more than half is refused');
+  await fails(call('finishSplit', [1n, ranked[2].r, ranked[2].p]), /half the group/, 'and so is one that would send fewer');
+  const h = await call('finishSplit', [1n, cut.r, cut.p]);
+  ok(h === 2n && raw().groups === 2n && raw().liveGroups === 2n && !raw().splitting.member(1n), 'finishSplit makes group 2');
+  ok(placesOf(2n) === goers && ringOf(1n).every((p) => !goers.split(' ').includes(String(p))) && view(1n).independents === 4n && view(2n).independents === 4n,
+    `the four with the smallest ranks from the value go to group 2 (places ${goers}), in list order; the other four stay`);
+  ok(ringOf(2n).every((p) => groupOf(raw().ringOp.lookup(p)) === 2n) && ringOf(1n).every((p) => groupOf(raw().ringOp.lookup(p)) === 1n), 'and each operator records its new group');
+  ok(raw().bigRun.lookup(1n) === 0n && raw().bigRun.lookup(2n) === 0n && raw().needRun.lookup(2n) === 2n && view(2n).current === 0n, 'both halves start their wait afresh, and group 2 has no epoch yet');
+  books('after a split');
+  const afterSplit = snapshot(), tAfter = now;
+
+  // joining: the smallest group, the older on a tie
+  await register(n13);
+  ok(groupOf(n13) === 1n && view(1n).independents === 5n, 'with both groups at four, a new operator joins the older, group 1');
+  await register(n14);
+  ok(groupOf(n14) === 2n && placesOf(2n) === `${goers} 14`, 'the next joins the smaller, group 2, at its place in that ring');
+  books('after two operators joined two groups');
+  restore(afterSplit);
+  now = tAfter;
+
+  // both groups serve, side by side
+  const e9 = await openG(2n);
+  const e10 = await openG(1n);
+  ok(e9 === 9n && e10 === 10n && ledger().committees.lookup(e9).group === 2n && ledger().committees.lookup(e10).group === 1n && view(2n).opened === 9n && view(1n).opened === 10n,
+    'epochs are numbered across groups: group 2 opens epoch 9 and group 1 epoch 10');
+  ok(ledger().committees.lookup(e9).n === 4n && ledger().committees.lookup(e9).t === 3n && ledger().committees.lookup(e10).t === 3n, 'each half of eight sits as 3 of 4');
+  await fill(e9);
+  await fill(e10);
+  ok(seated(e9).every((o) => groupOf(o) === 2n) && seated(e10).every((o) => groupOf(o) === 1n), "each group's committee is seated from its own ring");
+  const q9 = await deal(e9, [1, 2, 3, 4]);
+  const q10 = await deal(e10, [1, 2, 3, 4]);
+  ok((await finish(e9)) === true && (await finish(e10)) === true && view(2n).current === 9n && view(1n).current === 10n && view(1n).previous === 8n, 'both serve');
+  const r2 = await everySubset(e9, q9, sharesOf(e9, q9), 'to group 2', 2n);
+  ok(ledger().requests.lookup(r2.rid).epoch === 9n && ledger().requests.lookup(r2.rid).group === 2n, "a request naming group 2 goes to group 2's committee");
+  const r1 = await everySubset(e10, q10, sharesOf(e10, q10), 'to group 1', 1n);
+  ok(ledger().requests.lookup(r1.rid).epoch === 10n && hexOf(r1.expected) !== hexOf(r2.expected), "and one naming group 1 to group 1's, each with its own key");
+  books('with two groups serving');
+
+  // rejoining: group 2 falls below four
+  const held = await ask('held by group 2', {}, 2n);
+  const two = ringOf(2n);
+  now += Number(ANSWER) + 1;
+  for (const [rid, q] of ledger().requests) if (!q.settled && rid !== held && now >= Number(q.deadline)) await settle(rid);
+  await leave(opOf(two[0]));
+  ok(view(2n).independents === 3n, 'one of group 2 leaves: three are left');
+  await fails(call('rejoin', [2n, [0n, 0n, 0n]]), /between epochs/, 'a group rejoins another only between epochs');
+  now = Number(ledger().committees.lookup(9n).since + EPOCH);
+  ok((await openG(2n)) === 0n && view(2n).opened === 9n, 'with another group there, a group of three opens no epoch of its own');
+  const g1 = new Set(ringOf(1n));
+  const priors = ringOf(2n).map((p) => { let b = 0n; for (const k of g1) if (k < p && k > b) b = k; g1.add(p); return b; });
+  await fails(call('rejoin', [2n, [0n, 0n, 0n]]), /place before|isn't a place/, 'its members must go to their places in the other ring');
+  const to = await call('rejoin', [2n, [...priors, 0n, 0n, 0n].slice(0, 3)]);
+  ok(to === 1n && raw().closed.member(2n) && raw().liveGroups === 1n && view(1n).independents === 7n && view(2n).independents === 0n && ringOf(1n).every((p) => groupOf(raw().ringOp.lookup(p)) === 1n),
+    'rejoin moves its three into group 1, in list order, and closes group 2');
+  ok(raw().needRun.lookup(1n) === 4n && raw().bigRun.lookup(1n) === 0n, 'group 1 now needs four whole epochs at eight or more before it can split again');
+  await fails(ask('to a closed group', {}, 2n), /rejoined another/, 'a request naming a group that has rejoined another is refused');
+  await fails(openG(2n), /rejoined another/, 'and that group opens no epoch');
+  await fails(call('rejoin', [1n, [0n, 0n, 0n]]), /last group/, 'the last group rejoins nobody');
+  const sk9 = sharesOf(e9, q9);
+  for (const i of [1, 2, 3]) await call('answer', [held, BigInt(i)], { sk: sk9[i - 1] });
+  await fin(held, [1, 2, 3]);
+  ok(ledger().requests.lookup(held).status === P.Status.fulfilled, "group 2's last committee still finishes the request it held");
+  books('after a group rejoined another');
+
+  // if the split's request goes void: every second place round the ring
+  restore(atSplit);
+  now = tSplit + Number(ANSWER) + 1;
+  await settle(sid);
+  ok(ledger().requests.lookup(sid).voided, 'nobody answers the split request in time: it goes void');
+  await call('finishSplit', [1n, 0n, 0n]);
+  ok(placesOf(2n) === '4 7 9 12' && placesOf(1n) === '3 6 8 10', 'then the second, fourth, sixth and eighth places round the ring form group 2: silence buys no second draw');
+  books('after a split by the fallback');
+  restore(before);
+  now = t0;
 }
 books('at the end');
 console.log(`${checks} checks passed`);

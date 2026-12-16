@@ -1,9 +1,9 @@
 // Nightcast threshold network, stage 14: stage 13 (after eight reviews, 23 and 24 Nov 2026; on Preprod for measurement
 // since 24 Nov 2026) with `requestFor` and `valueFor`, so another contract can ask for a value and read it (3 Dec 2026),
 // and the house retiring for good once the network has run without it (14 Dec 2026), and groups
-// (16 Dec 2026, steps 1 and 2 of docs/GROUPS.md: every operator, committee and request carries its
-// group, a request names the group it asks, and each group has its own ring, epochs and open
-// requests; there is one group, group 1, until splitting is built).
+// (16 Dec 2026, docs/GROUPS.md: every operator, committee and request carries its group, a request
+// names the group it asks, each group has its own ring, epochs and open requests, and groups split,
+// take in new operators and rejoin one another as GROUPS.md decides).
 //
 // A committee of n operators (positions 1..n) shares one key that nobody holds. Any t of them
 // give the same random value for a request; fewer than t can't work it out. The design, the
@@ -67,8 +67,25 @@
 //               own turn round it, its own serving, newest and previous epoch, and its own count
 //               of open requests; epochs are numbered across all groups (`epochs`), each
 //               committee recording its group. For now there is one group, group 1 (`groups` =
-//               1), so any other group is refused; splitting into more is designed in
-//               docs/GROUPS.md.
+//               1) until one splits.
+//   splitting   Only after the house has retired. A group that has had eight or more in its
+//               ring for two whole epochs in a row (the count falling to seven starts the wait
+//               again) may `split` between epochs: its ring is frozen (nobody joins or leaves it)
+//               and the contract asks the group's serving committee for one value, with a tag
+//               fixed by the group and the split's number, and no fee. Once that request is
+//               settled, `finishSplit` makes a new group of half the ring, rounded down: the
+//               members whose splitRankOf(value, place) are the smallest, or, if the request went
+//               void, every second place round the ring. Nobody chooses who goes, and silence
+//               buys no second draw. Both groups then open epochs of their own.
+//   joining     A newly linked operator joins the group with the fewest in its ring that has
+//               fewer than seven, or if none has, the smallest group (the older on a tie); never
+//               a group that is splitting, and never one with sixteen (it must split first).
+//   rejoining   While there is more than one group, a group with fewer than four in its ring
+//               opens no epoch: between epochs anyone sends `rejoin`, and its members move into
+//               the smallest other group. Its last committee still finishes the requests it
+//               holds; new requests to it are refused. The group that takes them in waits two
+//               more epochs than usual before it can split. The last group left runs down to 2
+//               of 3, as before.
 //   contracts   requestFor and valueFor: the same request, and its finished value, for another
 //               CONTRACT to call inside a transaction of its own (a game asks as it closes a
 //               draw, and reads the value in a later call). Neither calls a witness, which a
@@ -217,8 +234,19 @@ export ledger epochs: Uint<64>;
 export ledger currentOf: Map<Uint<8>, Uint<64>>;
 export ledger openedOf: Map<Uint<8>, Uint<64>>;
 export ledger committees: Map<Uint<64>, Committee>;
-// How many groups there are: groups 1 to `groups` (1 until splitting is built).
+// How many groups have been made: groups 1 to `groups`, and how many of them haven't rejoined
+// another (`closed` holds the ones that have). For each group that is splitting, its split's
+// request; and how many splits there have been.
 export ledger groups: Uint<8>;
+export ledger liveGroups: Uint<8>;
+export ledger closed: Map<Uint<8>, Boolean>;
+export ledger splitting: Map<Uint<8>, Bytes<32>>;
+export ledger splits: Uint<32>;
+// For each group: how many epochs in a row have begun serving with eight or more in its ring (the
+// count falling to seven sets it back to 0), and how many it needs before it can split (two; four
+// for a group that has just taken in another's members).
+export ledger bigRun: Map<Uint<8>, Uint<8>>;
+export ledger needRun: Map<Uint<8>, Uint<8>>;
 // Operators by id, their bonds (in slots), and how many are active.
 export ledger operators: Map<Bytes<32>, Operator>;
 export ledger bonds: Map<Bytes<32>, Counter>;
@@ -381,6 +409,7 @@ constructor(slackSecs: Uint<64>, epoch: Uint<64>, ceremony: Uint<64>, answer: Ui
   poolsRoot = disclose(pools);
   poolsNext = disclose(pools);
   groups = 1;
+  liveGroups = 1;
   startGroup(1);
 }
 
@@ -397,6 +426,26 @@ export pure circuit cellKey(e: Uint<64>, d: Uint<8>, k: Uint<8>): Field {
 // Where group g's ring keeps its links at place p.
 export pure circuit ringKey(g: Uint<8>, p: Uint<32>): Field {
   return (g as Field) * (4294967296 as Field) + (p as Field);
+}
+
+// The group numbers a contract can have (sixteen in this version), and as many steps as a ring
+// can have places in one group.
+pure circuit groupIds(): Vector<16, Uint<8>> {
+  return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+}
+
+// The tag of a group's split request: the group and the split's number.
+export pure circuit splitTagOf(g: Uint<8>, n: Uint<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Field, Field]>([pad(32, "nightcast:split:tag:v1"), g as Field, n as Field]);
+}
+
+// The rank the split's value gives the operator at place p: the first eight bytes of
+// SHA-256("nightcast:split:rank:v1", value, p), least significant first. The half with the
+// smallest ranks forms the new group.
+export pure circuit splitRankOf(value: Bytes<32>, p: Uint<32>): Uint<64> {
+  const h = persistentHash<[Bytes<32>, Bytes<32>, Field]>([pad(32, "nightcast:split:rank:v1"), value, p as Field]);
+  const low: Vector<8, Uint<8>> = [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]];
+  return (low as Bytes<8>) as Uint<64>;
 }
 
 // An operator's id: a hash of its key.
@@ -532,6 +581,39 @@ circuit startGroup(g: Uint<8>): [] {
   pendingOf.insertDefault(g);
   ringNext.insert(ringKey(g, 0), 0);
   ringPrev.insert(ringKey(g, 0), 0);
+  bigRun.insert(g, 0);
+  needRun.insert(g, 2);
+}
+
+// Whether group g exists and hasn't rejoined another.
+circuit live(g: Uint<8>): Boolean {
+  return g >= 1 && g <= groups && !closed.member(g);
+}
+
+// The smallest live group that isn't splitting (fewest in its ring; the older, lower number, on a
+// tie), leaving out group `skip` (0: none). 0 if there is none. This is the joining rule (the
+// smallest group below seven, or if none is, the smallest: the smallest either way) and where a
+// group's members go when it rejoins another.
+struct Pick {
+  g: Uint<8>;
+  n: Uint<16>;
+}
+
+circuit pickGroup(skip: Uint<8>): Uint<8> {
+  const best = fold((b: Pick, g: Uint<8>): Pick => {
+    if (g == skip || !live(g) || splitting.member(g)) {
+      return b;
+    }
+    const n = independentsOf.lookup(g);
+    return b.g == 0 || n < b.n ? Pick { g: g, n: n } : b;
+  }, Pick { g: 0, n: 0 }, groupIds());
+  return best.g;
+}
+
+circuit joinGroup(): Uint<8> {
+  const g = pickGroup(0);
+  assert(g != 0, "no group can take an operator now: every group is splitting");
+  return g;
 }
 
 // Whether group g has a committee being seated (its newest epoch, opened and not yet seated).
@@ -556,6 +638,8 @@ circuit seatedIn(e: Uint<64>, id: Bytes<32>): Boolean {
 // it was, and a place just after the turn would be seated at once.
 circuit ringJoin(g: Uint<8>, i: Uint<32>, id: Bytes<32>, prior: Uint<32>): [] {
   assert(!seatingIn(g), "nobody joins the ring while a committee is being seated");
+  assert(!splitting.member(g), "nobody joins a group while it is splitting");
+  assert(independentsOf.lookup(g) < 16, "that group is full: it must split first");
   assert(!ringOp.member(i), "that pool's place in the ring is taken");
   assert(prior == 0 || ringNext.member(ringKey(g, prior)), "that isn't a place in the ring");
   const nx = ringNext.lookup(ringKey(g, prior));
@@ -582,6 +666,19 @@ circuit ringLeave(g: Uint<8>, i: Uint<32>): [] {
     cursorOf.insert(g, pv);
   }
   independentsOf.insert(g, (independentsOf.lookup(g) - 1) as Uint<16>);
+  if (independentsOf.lookup(g) < 8) {
+    bigRun.insert(g, 0);
+  }
+}
+
+// The operator at place p moves from group g's ring to the end of group h's (walking g's ring in
+// order, so h's stays in list order).
+circuit moveTo(g: Uint<8>, h: Uint<8>, p: Uint<32>, prior: Uint<32>): [] {
+  const id = ringOp.lookup(p);
+  ringLeave(g, p);
+  ringJoin(h, p, id, prior);
+  const o = operators.lookup(id);
+  operators.insert(id, Operator { ...o, group: h });
 }
 
 // The place in the ring of the pool behind operator `id` (which must be linked).
@@ -595,8 +692,8 @@ circuit placeOf(id: Bytes<32>): Uint<32> {
 // place before its pool's, as for `linkPool`; anything otherwise); if not, it waits for
 // `linkPool`. One that left or was stood down sits out two epoch lengths first (the house's
 // operators don't: they are the seats of last resort). Once the house has retired, its keys
-// register as ordinary operators. Every operator joins group 1 (the joining rule for more
-// groups comes with splitting).
+// register as ordinary operators. An operator joining a ring joins the group the joining rule
+// picks (`prior` is the place before its pool's in that group's ring).
 export circuit register(payout: UserAddress, slots: Uint<16>, prior: Uint<32>): [] {
   const key = disclose(ecMulGenerator(operatorSecret() as JubjubScalar));
   assert(!isIdentity(key), "identity key not allowed");
@@ -615,13 +712,16 @@ export circuit register(payout: UserAddress, slots: Uint<16>, prior: Uint<32>): 
     bonds.lookup(id).increment(n);
   }
   assert(!bonds.lookup(id).lessThan(minBondSlots), "the bond is below the minimum");
-  const g = 1 as Uint<8>;
-  operators.insert(id, Operator { key: key, payout: disclose(payout), house: hs, active: true, leftTime: 0, group: g });
   if (hs) {
+    operators.insert(id, Operator { key: key, payout: disclose(payout), house: hs, active: true, leftTime: 0, group: 1 });
     houseActive = (houseActive + 1) as Uint<8>;
   } else {
     if (poolOf.member(id)) {
+      const g = joinGroup();
+      operators.insert(id, Operator { key: key, payout: disclose(payout), house: hs, active: true, leftTime: 0, group: g });
       ringJoin(g, placeOf(id), id, disclose(prior));
+    } else {
+      operators.insert(id, Operator { key: key, payout: disclose(payout), house: hs, active: true, leftTime: 0, group: 1 });
     }
   }
 }
@@ -660,8 +760,9 @@ export circuit loadPools(batch: Vector<8, Bytes<32>>, next: Bytes<32>): [] {
 // revoke, until) is brought, with the time now (before `until`).
 //  - To link: the operator brings it itself (it proves its secret), so no pool can claim an
 //    operator that didn't ask for it. The key must be on the contract's list (and that part of it loaded). The operator
-//    then counts as independent and takes its pool's place in the ring (`prior`: the place
-//    before it, 0 if it is first; ignored when revoking). A pool backs one operator at a time: it
+//    then counts as independent, joins the group the joining rule picks, and takes its pool's
+//    place in that group's ring (`prior`: the place before it there, 0 if it is first; ignored
+//    when revoking). A pool backs one operator at a time: it
 //    can move to another only once the one it backed has left, been stood down or been revoked,
 //    is no longer in the serving committee (or that committee has overstayed, as for a bond:
 //    a pool is never stuck behind a committee nobody replaces), and two epoch lengths have
@@ -684,6 +785,7 @@ export circuit linkPool(operator: Bytes<32>, sig: Ed25519Signature, pool: Curve2
   if (undo) {
     assert(poolOf.member(id) && poolOf.lookup(id) == pid, "that pool doesn't back this operator");
     assert(!seatingIn(o.group), "nobody leaves while a committee is being seated");
+    assert(!o.active || !splitting.member(o.group), "nobody leaves a group while it is splitting");
   } else {
     assert(o.active, "that operator has left");
     assert(!o.house, "the house's operators need no pool");
@@ -729,7 +831,9 @@ export circuit linkPool(operator: Bytes<32>, sig: Ed25519Signature, pool: Curve2
     poolKeys.insert(pid, key);
     poolOperator.insert(pid, id);
     poolOf.insert(id, pid);
-    ringJoin(o.group, listed.lookup(pid), id, disclose(prior));
+    const g = joinGroup();
+    operators.insert(id, Operator { ...o, group: g });
+    ringJoin(g, listed.lookup(pid), id, disclose(prior));
   }
 }
 
@@ -742,6 +846,7 @@ export circuit leave(now: Uint<64>): [] {
   const o = operators.lookup(id);
   assert(o.active, "already left");
   assert(!seatingIn(o.group), "nobody leaves while a committee is being seated");
+  assert(o.house || !splitting.member(o.group), "nobody leaves a group while it is splitting");
   operators.insert(id, Operator { ...o, active: false, leftTime: at });
   if (o.house) {
     houseActive = (houseActive - 1) as Uint<8>;
@@ -764,6 +869,7 @@ export circuit standDown(operator: Bytes<32>, now: Uint<64>): [] {
   assert(o.active, "that operator isn't active");
   assert(bonds.lookup(id).lessThan(minBondSlots), "its bond isn't below the minimum");
   assert(!seatingIn(o.group), "nobody leaves while a committee is being seated");
+  assert(o.house || !splitting.member(o.group), "nobody leaves a group while it is splitting");
   operators.insert(id, Operator { ...o, active: false, leftTime: at });
   if (o.house) {
     houseActive = (houseActive - 1) as Uint<8>;
@@ -875,11 +981,15 @@ circuit review(e: Uint<64>, at: Uint<64>): [] {
 //   i = 0 to 2    nothing is opened (2 of 2 would let either seat stop everything);
 //   i = 3         2 of 3;   i = 4   3 of 4;   i = 5   3 of 5;
 //   i >= 6        4 of 6, and 4 of 7 from seven, as before.
+// While there is more than one group, a group with fewer than four independents opens nothing
+// (it rejoins another). Not for a group that has rejoined another, or is splitting.
 // Returns the epoch opened, or 0 if none was: the review's stand-downs stand either way.
 export circuit openEpoch(group: Uint<8>, now: Uint<64>): Uint<64> {
   const g = disclose(group);
   const at = timeNow(disclose(now));
   assert(g >= 1 && g <= groups, "no such group");
+  assert(!closed.member(g), "that group has rejoined another");
+  assert(!splitting.member(g), "that group is splitting");
   const opened = openedOf.lookup(g);
   const current = currentOf.lookup(g);
   const previous = previousOf.lookup(g);
@@ -912,7 +1022,9 @@ export circuit openEpoch(group: Uint<8>, now: Uint<64>): Uint<64> {
   const one = i <= 2 && h >= 1;
   // after the house has retired: 2 of 3, 3 of 4 or 3 of 5, all seats independents' (from six, `many`)
   const alone = retired && i >= 3 && i <= 5;
-  if (!many && !few && !one && !alone) {
+  // while there is another group, one with fewer than four opens nothing: it rejoins another
+  const small = liveGroups >= 2 && i < 4;
+  if (small || (!many && !few && !one && !alone)) {
     return 0;
   }
   const n = (many ? mine7 + house7 : (few ? mine3 + house5 : (alone ? mine5 : 1))) as Uint<8>;
@@ -1081,6 +1193,21 @@ circuit fineUnfinished(e: Uint<64>, at: Uint<64>, evict: Boolean): [] {
   }
 }
 
+// Epoch e's committee begins serving its group. A committee with no house seat retires the house.
+// Once the house has retired, an epoch that begins serving with eight or more in the group's ring
+// counts toward the group's split.
+circuit serve(e: Uint<64>, c: Committee, at: Uint<64>): [] {
+  const g = c.group;
+  committees.insert(e, Committee { ...c, phase: Phase.serving, since: at });
+  previousOf.insert(g, currentOf.lookup(g));
+  currentOf.insert(g, e);
+  if (c.indepSeats == c.n) {
+    houseRetired = true;
+  }
+  const run = bigRun.lookup(g);
+  bigRun.insert(g, (houseRetired && independentsOf.lookup(g) >= 8 ? (run < 255 ? run + 1 : run) : 0) as Uint<8>);
+}
+
 // Anyone ends epoch e's ceremony, giving the time now. Once every dealer has finished, or once
 // its deadline has passed with at least t finished, the committee serves from now (every seat
 // holds shares from the finished dealers, whether or not it dealt). Past the deadline with
@@ -1096,12 +1223,7 @@ export circuit finish(e: Uint<64>, now: Uint<64>): Boolean {
   const c = committees.lookup(ee);
   assert(c.phase == Phase.seating || c.phase == Phase.dealing, "that ceremony is over");
   if (c.phase == Phase.dealing && c.dealt == c.n) {
-    committees.insert(ee, Committee { ...c, phase: Phase.serving, since: at });
-    previousOf.insert(c.group, currentOf.lookup(c.group));
-    currentOf.insert(c.group, ee);
-    if (c.indepSeats == c.n) {
-      houseRetired = true;
-    }
+    serve(ee, c, at);
     return true;
   }
   assert(blockTimeGte(c.dealBy), "the ceremony isn't finished and its deadline hasn't passed");
@@ -1110,12 +1232,7 @@ export circuit finish(e: Uint<64>, now: Uint<64>): Boolean {
     fineUnfinished(ee, at, !enough && c.dealt >= 1);
   }
   if (enough) {
-    committees.insert(ee, Committee { ...c, phase: Phase.serving, since: at });
-    previousOf.insert(c.group, currentOf.lookup(c.group));
-    currentOf.insert(c.group, ee);
-    if (c.indepSeats == c.n) {
-      houseRetired = true;
-    }
+    serve(ee, c, at);
     return true;
   }
   committees.insert(ee, Committee { ...c, phase: Phase.failed });
@@ -1135,9 +1252,11 @@ circuit keyOf(e: Uint<64>, i: Uint<8>): JubjubPoint {
 // hash-to-curve output could carry). The fee is taken in this call; `refundTo` gets it back if the
 // request goes void. A committee that has served four epoch lengths takes no more requests: a new
 // epoch must open first. `group` is the group the requester names: it must exist, and its
-// committee answers. No witness is called here. Returns the request id.
-circuit takeRequest(group: Uint<8>, at: Uint<64>, requester: Bytes<32>, tag: Bytes<32>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
+// committee answers. `paid`: the caller pays the fee (a split's own request pays none). No witness
+// is called here. Returns the request id.
+circuit takeRequest(group: Uint<8>, at: Uint<64>, requester: Bytes<32>, tag: Bytes<32>, bucket: Uint<64>, refundTo: UserAddress, paid: Boolean): Bytes<32> {
   assert(group >= 1 && group <= groups, "no such group");
+  assert(!closed.member(group), "that group has rejoined another: name another group");
   const current = currentOf.lookup(group);
   assert(current > 0, "no committee is serving yet");
   assert(blockTimeLt((committees.lookup(current).since + 4 * epochSecs) as Uint<64>), "the serving committee has overstayed: a new epoch must open first");
@@ -1146,7 +1265,9 @@ circuit takeRequest(group: Uint<8>, at: Uint<64>, requester: Bytes<32>, tag: Byt
   const number = nextRequest;
   const id = requestIdOf(kernel.self(), number, requester, tag);
   nextRequest = (number + 1) as Uint<64>;
-  receiveUnshielded(nativeToken(), requestFee);
+  if (paid) {
+    receiveUnshielded(nativeToken(), requestFee);
+  }
   const deadline = (at + answerSecs) as Uint<64>;
   assert(bucket * answerSecs <= deadline && deadline < (bucket + 1) * answerSecs, "that isn't the answering time the deadline falls in");
   const h = ecMul(hashToCurve<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast:h2c:v0"), id]), (8 as Field) as JubjubScalar);
@@ -1160,7 +1281,7 @@ circuit takeRequest(group: Uint<8>, at: Uint<64>, requester: Bytes<32>, tag: Byt
     deadline: deadline,
     number: number,
     bucket: bucket,
-    fee: requestFee,
+    fee: paid ? requestFee : 0,
     refundTo: refundTo,
     settled: false,
     voided: false,
@@ -1178,7 +1299,7 @@ export circuit request(group: Uint<8>, tag: Bytes<32>, now: Uint<64>, refundTo: 
   const at = timeNow(disclose(now));
   const requester = disclose(requesterCommitmentOf(requesterSecret()));
   const bucket = disclose(bucketOf((at + answerSecs) as Uint<64>));
-  return takeRequest(disclose(group), at, requester, disclose(tag), bucket, disclose(refundTo));
+  return takeRequest(disclose(group), at, requester, disclose(tag), bucket, disclose(refundTo), true);
 }
 
 // `request` for another contract to call (a game asking in the transaction that closes its
@@ -1195,7 +1316,7 @@ export circuit requestFor(group: Uint<8>, tag: Bytes<32>, now: Uint<64>, bucket:
   const at = timeNow(disclose(now));
   const who = kernel.caller();
   assert(who.is_some && who.value.is_left, "requestFor is for a calling contract: a wallet uses request");
-  return takeRequest(disclose(group), at, contractRequesterOf(who.value.left), disclose(tag), disclose(bucket), disclose(refundTo));
+  return takeRequest(disclose(group), at, contractRequesterOf(who.value.left), disclose(tag), disclose(bucket), disclose(refundTo), true);
 }
 
 // A finalised request's value, for another contract to read in a call (or anyone). No witness.
@@ -1380,6 +1501,120 @@ export circuit claim(): [] {
   const amount = earned.lookup(id);
   earned.insert(id, 0);
   sendUnshielded(nativeToken(), amount, toUser(operators.lookup(id).payout));
+}
+
+// ---------------------------------------------------------------- groups: split, finishSplit, rejoin
+
+// Whether group g is between epochs: its newest epoch failed, or it is serving one that has served
+// its length (or it has never had one).
+circuit betweenEpochs(g: Uint<8>): Boolean {
+  const op = openedOf.lookup(g);
+  const cur = currentOf.lookup(g);
+  return op != cur ? committees.lookup(op).phase == Phase.failed : (cur == 0 || blockTimeGte((committees.lookup(cur).since + epochSecs) as Uint<64>));
+}
+
+// Anyone starts splitting group `group`, giving the time now and the answering time the deadline
+// falls in (as for requestFor). Only after the house has retired, between epochs while its serving
+// committee still takes requests, and once the group has had eight or more in its ring for the
+// epochs it needs (two whole epochs; four after taking in another group). Its ring is frozen until
+// the split is finished, and its serving committee is asked for one value, with no fee: the tag is
+// fixed by the group and the split's number, and the requester is this contract. Returns the
+// request id.
+export circuit split(group: Uint<8>, now: Uint<64>, bucket: Uint<64>): Bytes<32> {
+  const g = disclose(group);
+  const at = timeNow(disclose(now));
+  assert(live(g), "no such group");
+  assert(!splitting.member(g), "that group is splitting");
+  assert(houseRetired, "no group splits before the house has retired");
+  assert(groups < 16, "this contract can have no more groups");
+  const cur = currentOf.lookup(g);
+  assert(cur > 0 && openedOf.lookup(g) == cur && blockTimeGte((committees.lookup(cur).since + epochSecs) as Uint<64>), "a group splits between epochs, once its serving epoch has served its length");
+  assert(independentsOf.lookup(g) >= 8, "a group splits from eight");
+  assert(bigRun.lookup(g) >= needRun.lookup(g), "a group splits only after enough whole epochs with eight or more");
+  const n = (splits + 1) as Uint<32>;
+  splits = n;
+  const id = takeRequest(g, at, contractRequesterOf(kernel.self()), splitTagOf(g, n), disclose(bucket), default<UserAddress>, false);
+  splitting.insert(g, id);
+  return id;
+}
+
+// Anyone finishes group `group`'s split once its request has been settled (and, if it wasn't void,
+// finalised). A new group is made, and half of the group's ring, rounded down, moves to it, in
+// list order: the members with the smallest splitRankOf(value, place), the request's value; or,
+// if the request went void, the second, fourth, sixth ... places round the ring. With the value,
+// the caller names the cut: the rank and place of the last member to go (ties go by place); the
+// contract checks that exactly half go, so the cut can't change who goes. Returns the new group.
+struct Walk {
+  p: Uint<32>;
+  second: Boolean;
+}
+
+export circuit finishSplit(group: Uint<8>, cutRank: Uint<64>, cutPlace: Uint<32>): Uint<8> {
+  const g = disclose(group);
+  const cr = disclose(cutRank);
+  const cp = disclose(cutPlace);
+  assert(splitting.member(g), "that group isn't splitting");
+  const r = requests.lookup(splitting.lookup(g));
+  assert(r.settled, "the split's request must be settled first");
+  const byValue = !r.voided;
+  assert(!byValue || r.status == Status.fulfilled, "finalise the split's request first");
+  const h = (groups + 1) as Uint<8>;
+  groups = h;
+  liveGroups = (liveGroups + 1) as Uint<8>;
+  startGroup(h);
+  const last = fold((w: Walk, k: Uint<8>): Walk => {
+    if (w.p == 0) {
+      return w;
+    }
+    const nx = ringNext.lookup(ringKey(g, w.p));
+    const rank = splitRankOf(r.output, w.p);
+    const goes = byValue ? (rank < cr || (rank == cr && w.p <= cp)) : w.second;
+    if (goes) {
+      moveTo(g, h, w.p, ringPrev.lookup(ringKey(h, 0)));
+    }
+    return Walk { p: nx, second: !w.second };
+  }, Walk { p: ringNext.lookup(ringKey(g, 0)), second: false }, groupIds());
+  assert(last.p == 0, "the walk didn't reach the end of the ring");
+  const stay = independentsOf.lookup(g);
+  const went = independentsOf.lookup(h);
+  assert(stay == went || stay == went + 1, "that cut doesn't send half the group");
+  splitting.remove(g);
+  bigRun.insert(g, 0);
+  needRun.insert(g, 2);
+  return h;
+}
+
+// Anyone moves the members of group `group` into the smallest other group (the older on a tie),
+// while there is more than one group, once it has fewer than four in its ring, between epochs.
+// `priors`: for each member in list order, the place before its pool's in the other group's ring
+// as it stands when that member moves in (zeros after the last). The group is closed: it opens no
+// epoch and takes no request again, though its last committee finishes the requests it holds. The
+// group that takes them in must wait four whole epochs at eight or more before it can split.
+// Returns the group they joined.
+export circuit rejoin(group: Uint<8>, priors: Vector<3, Uint<32>>): Uint<8> {
+  const g = disclose(group);
+  const ps = disclose(priors);
+  assert(live(g), "no such group");
+  assert(!splitting.member(g), "that group is splitting");
+  assert(liveGroups >= 2, "the last group rejoins nobody: it runs down to 2 of 3");
+  assert(independentsOf.lookup(g) < 4, "a group rejoins another only below four");
+  assert(betweenEpochs(g), "a group rejoins another between epochs, once its serving epoch has served its length");
+  const h = pickGroup(g);
+  assert(h != 0, "no group can take its members now");
+  const end = fold((p: Uint<32>, prior: Uint<32>): Uint<32> => {
+    if (p == 0) {
+      return p;
+    }
+    const nx = ringNext.lookup(ringKey(g, p));
+    moveTo(g, h, p, prior);
+    return nx;
+  }, ringNext.lookup(ringKey(g, 0)), ps);
+  assert(end == 0, "the group's members didn't all move");
+  closed.insert(g, true);
+  liveGroups = (liveGroups - 1) as Uint<8>;
+  bigRun.insert(h, 0);
+  needRun.insert(h, 4);
+  return h;
 }
 
 // ---------------------------------------------------------------- the recommended successor
