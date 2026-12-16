@@ -231,7 +231,7 @@ if (mode === 'status') {
         // A run that stopped goes on with the ceremony it left: only one can be running.
         const running = before !== lb.current ? lb.committees.lookup(before).phase : undefined;
         if (running === T.Phase.seating || running === T.Phase.dealing) { say(`epoch ${before} is already open (${phaseName(running)}): going on with it`); continue; }
-        const r = await call('openEpoch', 'openEpoch', async () => (await anyone()).callTx.openEpoch(stamp(lead)));
+        const r = await call('openEpoch', 'openEpoch', async () => (await anyone()).callTx.openEpoch(lb.group ?? 1n, stamp(lead)));
         if (r.private?.result === 0n) { say('no committee of an allowed size can be made: nothing was opened'); continue; }
         await shown((x) => x.opened > before, 'the new epoch');
         const l = await read();

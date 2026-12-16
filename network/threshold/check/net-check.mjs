@@ -22,6 +22,7 @@ import * as rt from '@midnight-ntwrk/compact-runtime';
 const BUILD = process.env.NIGHTCAST_TNET_CHECK_BUILD ?? fileURLToPath(new URL('./out-net', import.meta.url));
 const CONSUMER = `${BUILD.replace(/\/+$/, '')}-consumer`;
 const P = await import(pathToFileURL(join(BUILD, 'contract', 'index.js')).href);
+const { inGroup, ringKey } = await import('../ops/group-view.mjs');
 
 const r = rt.JUBJUB_SCALAR_MODULUS;
 const fp = 52435875175126190479447740508185965837690552500527637822603658699938581184513n; // the proof system's field
@@ -115,7 +116,9 @@ const call = async (circuit, args, ps = {}) => {
   state.data = out.context.queryContexts[address].state;
   return out.result;
 };
-const ledger = () => P.ledger(state.data);
+// Group 1's view: its epochs, ring and open requests under the names a one-group contract had.
+const raw = () => P.ledger(state.data);
+const ledger = () => inGroup(raw(), 1n);
 const eq = (a, b) => a.x === b.x && a.y === b.y;
 const at = (a, x) => mod(a.reduce((s, c, k) => s + c * BigInt(x) ** BigInt(k), 0n));
 const subsets = (n, t) => { const out = []; const go = (from, acc) => { if (acc.length === t) { out.push(acc); return; } for (let i = from; i <= n; i++) go(i + 1, [...acc, i]); }; go(1, []); return out; };
@@ -221,7 +224,7 @@ const earnedBy = (o) => (ledger().earned.member(o.id) ? ledger().earned.lookup(o
 const NEXT_X = new Uint8Array(32).fill(0xa1), NEXT_Y = new Uint8Array(32).fill(0xa2), NONE = hexOf(new Uint8Array(32));
 const name = (e, i, to, ps = {}) => call('recommend', [BigInt(i), { bytes: to }], { op: seated(e)[i - 1]?.op ?? rand(), ...ps });
 /** Open the next epoch once the serving one has served its length. */
-const open = async () => { if (ledger().current > 0n && ledger().opened === ledger().current) now += Number(EPOCH); return call('openEpoch', [dl()]); };
+const open = async () => { if (ledger().current > 0n && ledger().opened === ledger().current) now += Number(EPOCH); return call('openEpoch', [1n, dl()]); };
 
 // ---- how wide is the pad on a dealt share? (it should cover a share: 252 bits)
 {
@@ -245,7 +248,7 @@ ok(ledger().listed.member(POOLS[0].id) && !ledger().listed.member(POOLS[8].id) &
 
 // ---- the registry
 await fails(ask('too early'), /no committee is serving/, 'no request before a committee serves');
-ok((await call('openEpoch', [dl()])) === 0n && ledger().opened === 0n, 'with no house operator active and nobody else, no committee opens');
+ok((await call('openEpoch', [1n, dl()])) === 0n && ledger().opened === 0n, 'with no house operator active and nobody else, no committee opens');
 await fails(register(H[0], 9n), /below the minimum/, 'a bond below the minimum is refused');
 for (const h of H) await register(h, 20n);
 await fails(register(H[0]), /already registered/, 'an operator registers once');
@@ -278,7 +281,7 @@ books('after registering');
     for (let h = 4; h >= 0; h--) {
       restore(bases[i]);
       for (const x of H.slice(h)) await leave(x);
-      const e = await call('openEpoch', [dl()]);
+      const e = await call('openEpoch', [1n, dl()]);
       let got = '-';
       if (e !== 0n) {
         const c = ledger().committees.lookup(e);
@@ -294,7 +297,7 @@ books('after registering');
   // two of the smaller sizes from end to end
   restore(bases[1]);
   await leave(H[3]);
-  const s4 = await call('openEpoch', [dl()]);
+  const s4 = await call('openEpoch', [1n, dl()]);
   await fill(s4);
   ok(names(s4) === 's1 h0 h1 h2', 'one independent and three house operators sit as 3 of 4');
   const q4 = await deal(s4, [2, 3, 4]); // the independent doesn't deal
@@ -305,7 +308,7 @@ books('after registering');
   now -= 1801;
   // a ceremony in which nobody at all finishes dealing
   restore(bases[1]);
-  const s5 = await call('openEpoch', [dl()]);
+  const s5 = await call('openEpoch', [1n, dl()]);
   await fill(s5);
   now += 1801;
   ok((await finish(s5)) === false && active(extra[0]) && bond(extra[0]) === 10n && ledger().independents === 1n && ledger().houseActive === 0n, "when no dealer at all finishes, the ceremony fails and every seat is fined, but the independent is not stood down: nobody could deal, so no seat is to blame (the house's operators are, as always, and register again)");
@@ -313,7 +316,7 @@ books('after registering');
   now -= 1801;
   restore(bases[6]);
   for (const x of H) await leave(x);
-  const s6 = await call('openEpoch', [dl()]);
+  const s6 = await call('openEpoch', [1n, dl()]);
   await fill(s6);
   ok(names(s6) === 's1 s2 s3 s4 s5 s6', 'six independents and no house sit as 4 of 6');
   const q6 = await deal(s6, [1, 2, 3, 4, 5, 6]);
@@ -325,11 +328,13 @@ books('after registering');
 }
 
 // ---- epoch 1: nobody independent, so 1 of 1, a house seat (today's single oracle)
-await fails(call('openEpoch', [BigInt(now) + 1000n]), /isn't the time now/, 'whoever opens an epoch gives the time now, and no other');
+await fails(call('openEpoch', [1n, BigInt(now) + 1000n]), /isn't the time now/, 'whoever opens an epoch gives the time now, and no other');
+await fails(call('openEpoch', [0n, dl()]), /no such group/, 'an epoch is opened for a group: group 0 is refused');
+await fails(call('openEpoch', [2n, dl()]), /no such group/, 'and so is a group that does not exist');
 const e1 = await open();
 ok(ledger().committees.lookup(e1).dealBy === BigInt(now) + CEREMONY, "the seats must be filled within one fixed ceremony length: nobody chooses the deadline");
 ok(ledger().committees.lookup(e1).n === 1n && ledger().committees.lookup(e1).t === 1n, 'with no independents the committee is 1 of 1');
-await fails(call('openEpoch', [dl()]), /still running/, 'no new epoch while a ceremony is running');
+await fails(call('openEpoch', [1n, dl()]), /still running/, 'no new epoch while a ceremony is running');
 await fails(leave(H[3]), /being seated/, 'nobody leaves while a committee is being seated');
 now += 300;
 await fill(e1);
@@ -338,7 +343,7 @@ await fails(seat(e1), /isn't seating/, 'a full committee takes no more seats');
 const p1 = await deal(e1, [1]);
 await fails(call('finish', [e1, BigInt(now) + 1000n]), /isn't the time now/, "finish must be given the time now");
 ok((await finish(e1)) === true && ledger().current === 1n && ledger().committees.lookup(e1).since === BigInt(now), 'epoch 1 serves once its one dealer has finished');
-await fails(call('openEpoch', [dl()]), /isn't over/, 'the next epoch opens only once the serving one has served its length');
+await fails(call('openEpoch', [1n, dl()]), /isn't over/, 'the next epoch opens only once the serving one has served its length');
 const sk1 = sharesOf(e1, p1);
 ok(eq(shareKeyOnChain(1n, 1), G(sk1[0])), "its share key on chain is its share's");
 await everySubset(e1, p1, sk1, 'draw 1');
@@ -347,6 +352,10 @@ ok(pendingNow() === 0n, 'a request finalised with its answers in time no longer 
 // ---- groups (step 1): one group, and a request names it
 ok(ledger().groups === 1n && ledger().committees.lookup(e1).group === 1n, 'there is one group, group 1, and epoch 1 is its committee');
 ok([...ledger().operators].every(([, o]) => o.group === 1n), 'every operator belongs to group 1');
+ok(raw().epochs === ledger().opened && [...raw().currentOf].length === 1 && raw().currentOf.lookup(1n) === ledger().current && raw().previousOf.lookup(1n) === ledger().previous,
+  "epochs are numbered across groups, and group 1's serving, newest and previous epochs are kept under its number");
+ok(raw().ringNext.member(ringKey(1n, 0n)) && !raw().ringNext.member(0n) && raw().independentsOf.lookup(1n) === ledger().independents && raw().pendingOf.lookup(1n).read() === pendingNow(),
+  "group 1's ring is linked under its own keys, and its independents and open requests are counted under its number");
 await fails(ask('group 0', {}, 0n), /no such group/, 'a request must name a group: group 0 is refused');
 await fails(ask('group 2', {}, 2n), /no such group/, 'and so is a group that does not exist');
 {

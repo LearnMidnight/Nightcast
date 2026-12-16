@@ -12,6 +12,7 @@ import { findDeployedContract } from '@midnight-ntwrk/midnight-js/contracts';
 import { ContractState } from '@midnight-ntwrk/midnight-js-protocol/v9';
 // network/node_modules' runtime: the one the compiled contract uses too.
 import { StateValue, ecMulGenerator } from '@midnight-ntwrk/compact-runtime';
+import { inGroup } from './group-view.mjs';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..');
@@ -74,8 +75,8 @@ export const compiled = () => CompiledContract.withCompiledFileAssets(CompiledCo
 /** The circuits that were compiled with keys, by name. */
 export const circuitsBuilt = () => readdirSync(join(BUILD, 'keys')).filter((f) => f.endsWith('.verifier')).map((f) => f.slice(0, -'.verifier'.length)).sort();
 export const verifierKey = (circuit) => readFileSync(join(BUILD, 'keys', `${circuit}.verifier`));
-/** The contract's ledger from a ledger 9 contract state. */
-export const ledgerOf = (state) => T.ledger(StateValue.decode(state.data.state.encode()));
+/** The contract's ledger from a ledger 9 contract state, as group 1 sees it (group-view.mjs). */
+export const ledgerOf = (state, group = 1n) => inGroup(T.ledger(StateValue.decode(state.data.state.encode())), group);
 
 // ------------------------------------------------------------------ operator keys
 export const operatorIdOf = (secret) => T.pureCircuits.keyIdOf(ecMulGenerator(secret));

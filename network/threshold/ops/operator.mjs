@@ -486,7 +486,7 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
       say(`  ${(await read()).requests.lookup(d.rid).voided ? 'void: too few answered in time, and its fee went back' : 'paid to the seats that answered in time'}`);
     } else if (d.circuit === 'openEpoch') {
       const before = l.opened;
-      const r = await call(d.what, 'openEpoch', async () => (await anyone()).callTx.openEpoch(stamp()));
+      const r = await call(d.what, 'openEpoch', async () => (await anyone()).callTx.openEpoch(d.group ?? 1n, stamp()));
       if (r.private?.result === 0n) {
         say('  no committee of an allowed size can be made yet: trying again in an hour');
         notBefore.set(d.key, Date.now() + 3_600_000);

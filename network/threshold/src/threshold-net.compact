@@ -1,8 +1,9 @@
 // Nightcast threshold network, stage 14: stage 13 (after eight reviews, 23 and 24 Nov 2026; on Preprod for measurement
 // since 24 Nov 2026) with `requestFor` and `valueFor`, so another contract can ask for a value and read it (3 Dec 2026),
 // and the house retiring for good once the network has run without it (14 Dec 2026), and groups
-// (16 Dec 2026, step 1 of docs/GROUPS.md: every operator, committee and request carries its group,
-// and a request names the group it asks; there is one group, group 1, until splitting is built).
+// (16 Dec 2026, steps 1 and 2 of docs/GROUPS.md: every operator, committee and request carries its
+// group, a request names the group it asks, and each group has its own ring, epochs and open
+// requests; there is one group, group 1, until splitting is built).
 //
 // A committee of n operators (positions 1..n) shares one key that nobody holds. Any t of them
 // give the same random value for a request; fewer than t can't work it out. The design, the
@@ -62,8 +63,12 @@
 //               bounty to whoever sends it), settle, claim
 //   groups      A request names the group that answers it (`request(group, …)`, `requestFor(group, …)`):
 //               the app chooses which group it trusts, openly. Every committee, request and
-//               operator records its group. For now there is one group, group 1 (`groups` = 1), so
-//               any other group is refused; splitting into more is designed in docs/GROUPS.md.
+//               operator records its group. Each group has its own ring of independents and its
+//               own turn round it, its own serving, newest and previous epoch, and its own count
+//               of open requests; epochs are numbered across all groups (`epochs`), each
+//               committee recording its group. For now there is one group, group 1 (`groups` =
+//               1), so any other group is refused; splitting into more is designed in
+//               docs/GROUPS.md.
 //   contracts   requestFor and valueFor: the same request, and its finished value, for another
 //               CONTRACT to call inside a transaction of its own (a game asks as it closes a
 //               draw, and reads the value in a later call). Neither calls a witness, which a
@@ -206,28 +211,33 @@ struct OutputPreimage {
   gamma: JubjubPoint;
 }
 
-// The epoch being served (0: none yet), and the newest epoch opened.
-export ledger current: Uint<64>;
-export ledger opened: Uint<64>;
+// Epochs are numbered across all groups: `epochs` is the newest number given out. For each group:
+// the epoch it serves (0: none yet), and the newest epoch it opened.
+export ledger epochs: Uint<64>;
+export ledger currentOf: Map<Uint<8>, Uint<64>>;
+export ledger openedOf: Map<Uint<8>, Uint<64>>;
 export ledger committees: Map<Uint<64>, Committee>;
 // How many groups there are: groups 1 to `groups` (1 until splitting is built).
 export ledger groups: Uint<8>;
 // Operators by id, their bonds (in slots), and how many are active.
 export ledger operators: Map<Bytes<32>, Operator>;
 export ledger bonds: Map<Bytes<32>, Counter>;
-export ledger independents: Uint<16>;
+// For each group, how many independents are in its ring.
+export ledger independentsOf: Map<Uint<8>, Uint<16>>;
 export ledger houseActive: Uint<8>;
 // Whether the house has retired (for good): set when the first committee with no house seat
 // starts serving, and never cleared.
 export ledger houseRetired: Boolean;
-// The ring of independents: every active operator with a pool behind it, at its pool's place in
-// the list (1, 2, 3, ...), linked both ways in that order. Place 0 is the ring's start and end,
-// and holds nobody. `cursor` is the place seated last (0 before any): the next seat goes to the
-// place after it, round and round.
-export ledger ringNext: Map<Uint<32>, Uint<32>>;
-export ledger ringPrev: Map<Uint<32>, Uint<32>>;
+// Each group's ring of independents: every active operator of the group with a pool behind it,
+// at its pool's place in the list (1, 2, 3, ...), linked both ways in that order. The links are
+// kept by ringKey(group, place). Place 0 is every ring's start and end, and holds nobody. A
+// place belongs to one pool, so `ringOp` (the operator at a place) needs no group. `cursorOf`
+// is the place a group seated last (0 before any): its next seat goes to the place after it,
+// round and round.
+export ledger ringNext: Map<Field, Uint<32>>;
+export ledger ringPrev: Map<Field, Uint<32>>;
 export ledger ringOp: Map<Uint<32>, Bytes<32>>;
-export ledger cursor: Uint<32>;
+export ledger cursorOf: Map<Uint<8>, Uint<32>>;
 // Stake pools, by pool key id (a hash of the key): the key itself, the operator it is linked to
 // now (or revoked last), and how many times it has signed to link or revoke (each signature
 // carries the next number, so an old one can't be used again). And each linked operator's pool
@@ -247,11 +257,12 @@ export ledger poolSeat: Map<Bytes<32>, Uint<64>>;
 export ledger listed: Map<Bytes<32>, Uint<32>>;
 export ledger poolCount: Uint<32>;
 export ledger poolsNext: Bytes<32>;
-// The epoch served before the current one (0: none). Recommending a successor: the seats that
+// For each group, the epoch served before its current one (0: none). Recommending a successor
+// (group 1's committees): the seats that
 // have named an address in their epoch, by (epoch, position); the count for each (epoch,
 // address); the address two-thirds of an epoch's seats named and that epoch; and the
 // recommended successor (all zeros: none) with the epoch it was confirmed in.
-export ledger previous: Uint<64>;
+export ledger previousOf: Map<Uint<8>, Uint<64>>;
 export ledger ballots: Map<Field, Boolean>;
 export ledger votes: Map<Bytes<32>, Uint<8>>;
 export ledger backed: Bytes<32>;
@@ -278,8 +289,8 @@ export ledger shares: Map<Field, JubjubPoint>;
 // The shares that landed before their request's deadline.
 export ledger timelyShares: Map<Field, Boolean>;
 export ledger nextRequest: Uint<64>;
-// Requests that count as open: made, and not yet finalised in time or settled.
-export ledger pending: Counter;
+// For each group, the requests that count as open: made, and not yet finalised in time or settled.
+export ledger pendingOf: Map<Uint<8>, Counter>;
 // The answering times a seat has been counted a miss in, by (epoch, position, answering time);
 // and which of the house's four sits next.
 export ledger missedIn: Map<Field, Boolean>;
@@ -300,7 +311,7 @@ export sealed ledger slack: Uint<64>;
 // answer a request (seconds).
 export sealed ledger ceremonySecs: Uint<64>;
 export sealed ledger answerSecs: Uint<64>;
-// The most requests that can be waiting to be settled at once.
+// The most requests that can be waiting to be settled at once, in each group.
 export sealed ledger maxPending: Uint<32>;
 // NIGHT atoms per bond slot, the smallest bond, and the slots a seat loses for not finishing
 // dealing by the ceremony's deadline (whether or not the ceremony then succeeds).
@@ -369,9 +380,8 @@ constructor(slackSecs: Uint<64>, epoch: Uint<64>, ceremony: Uint<64>, answer: Ui
   house = disclose(houseIds);
   poolsRoot = disclose(pools);
   poolsNext = disclose(pools);
-  ringNext.insert(0, 0);
-  ringPrev.insert(0, 0);
   groups = 1;
+  startGroup(1);
 }
 
 // ---------------------------------------------------------------- pure helpers
@@ -382,6 +392,11 @@ export pure circuit seatKey(e: Uint<64>, i: Uint<8>): Field {
 
 export pure circuit cellKey(e: Uint<64>, d: Uint<8>, k: Uint<8>): Field {
   return (e as Field) * 64 + (d as Field) * 8 + (k as Field);
+}
+
+// Where group g's ring keeps its links at place p.
+export pure circuit ringKey(g: Uint<8>, p: Uint<32>): Field {
+  return (g as Field) * (4294967296 as Field) + (p as Field);
 }
 
 // An operator's id: a hash of its key.
@@ -507,6 +522,24 @@ circuit timeNow(at: Uint<64>): Uint<64> {
   return at;
 }
 
+// Group g's state, empty: no epochs, an empty ring, no open requests.
+circuit startGroup(g: Uint<8>): [] {
+  currentOf.insert(g, 0);
+  openedOf.insert(g, 0);
+  previousOf.insert(g, 0);
+  cursorOf.insert(g, 0);
+  independentsOf.insert(g, 0);
+  pendingOf.insertDefault(g);
+  ringNext.insert(ringKey(g, 0), 0);
+  ringPrev.insert(ringKey(g, 0), 0);
+}
+
+// Whether group g has a committee being seated (its newest epoch, opened and not yet seated).
+circuit seatingIn(g: Uint<8>): Boolean {
+  const o = openedOf.lookup(g);
+  return o != currentOf.lookup(g) && committees.lookup(o).phase == Phase.seating;
+}
+
 // Whether operator `id` holds a seat of epoch e's committee.
 circuit sits(e: Uint<64>, i: Uint<8>, id: Bytes<32>): Boolean {
   const k = seatKey(e, i);
@@ -517,38 +550,38 @@ circuit seatedIn(e: Uint<64>, id: Bytes<32>): Boolean {
   return sits(e, 1, id) || sits(e, 2, id) || sits(e, 3, id) || sits(e, 4, id) || sits(e, 5, id) || sits(e, 6, id) || sits(e, 7, id);
 }
 
-// Operator `id` takes its pool's place `i` in the ring. `prior` is the place just before it (0
-// if it is the first): the caller names it, and it is checked, so the ring stays in list order.
-// Not while a committee is being seated: it was sized for the ring as it was, and a place just
-// after the turn would be seated at once.
-circuit ringJoin(i: Uint<32>, id: Bytes<32>, prior: Uint<32>): [] {
-  assert(opened == current || committees.lookup(opened).phase != Phase.seating, "nobody joins the ring while a committee is being seated");
+// Operator `id` takes its pool's place `i` in group g's ring. `prior` is the place just before it
+// in that ring (0 if it is the first): the caller names it, and it is checked, so the ring stays
+// in list order. Not while the group has a committee being seated: it was sized for the ring as
+// it was, and a place just after the turn would be seated at once.
+circuit ringJoin(g: Uint<8>, i: Uint<32>, id: Bytes<32>, prior: Uint<32>): [] {
+  assert(!seatingIn(g), "nobody joins the ring while a committee is being seated");
   assert(!ringOp.member(i), "that pool's place in the ring is taken");
-  assert(prior == 0 || ringOp.member(prior), "that isn't a place in the ring");
-  const nx = ringNext.lookup(prior);
+  assert(prior == 0 || ringNext.member(ringKey(g, prior)), "that isn't a place in the ring");
+  const nx = ringNext.lookup(ringKey(g, prior));
   assert(prior < i && (nx == 0 || i < nx), "that isn't the place before this pool's in the ring");
-  ringNext.insert(i, nx);
-  ringPrev.insert(i, prior);
-  ringNext.insert(prior, i);
-  ringPrev.insert(nx, i);
+  ringNext.insert(ringKey(g, i), nx);
+  ringPrev.insert(ringKey(g, i), prior);
+  ringNext.insert(ringKey(g, prior), i);
+  ringPrev.insert(ringKey(g, nx), i);
   ringOp.insert(i, id);
-  independents = (independents + 1) as Uint<16>;
+  independentsOf.insert(g, (independentsOf.lookup(g) + 1) as Uint<16>);
 }
 
-// The operator at place `i` steps out of the ring. If it was the one seated last, the turn
+// The operator at place `i` steps out of group g's ring. If it was the one seated last, the turn
 // stays where it was.
-circuit ringLeave(i: Uint<32>): [] {
-  const pv = ringPrev.lookup(i);
-  const nx = ringNext.lookup(i);
-  ringNext.insert(pv, nx);
-  ringPrev.insert(nx, pv);
-  ringNext.remove(i);
-  ringPrev.remove(i);
+circuit ringLeave(g: Uint<8>, i: Uint<32>): [] {
+  const pv = ringPrev.lookup(ringKey(g, i));
+  const nx = ringNext.lookup(ringKey(g, i));
+  ringNext.insert(ringKey(g, pv), nx);
+  ringPrev.insert(ringKey(g, nx), pv);
+  ringNext.remove(ringKey(g, i));
+  ringPrev.remove(ringKey(g, i));
   ringOp.remove(i);
-  if (cursor == i) {
-    cursor = pv;
+  if (cursorOf.lookup(g) == i) {
+    cursorOf.insert(g, pv);
   }
-  independents = (independents - 1) as Uint<16>;
+  independentsOf.insert(g, (independentsOf.lookup(g) - 1) as Uint<16>);
 }
 
 // The place in the ring of the pool behind operator `id` (which must be linked).
@@ -562,7 +595,8 @@ circuit placeOf(id: Bytes<32>): Uint<32> {
 // place before its pool's, as for `linkPool`; anything otherwise); if not, it waits for
 // `linkPool`. One that left or was stood down sits out two epoch lengths first (the house's
 // operators don't: they are the seats of last resort). Once the house has retired, its keys
-// register as ordinary operators.
+// register as ordinary operators. Every operator joins group 1 (the joining rule for more
+// groups comes with splitting).
 export circuit register(payout: UserAddress, slots: Uint<16>, prior: Uint<32>): [] {
   const key = disclose(ecMulGenerator(operatorSecret() as JubjubScalar));
   assert(!isIdentity(key), "identity key not allowed");
@@ -581,12 +615,13 @@ export circuit register(payout: UserAddress, slots: Uint<16>, prior: Uint<32>): 
     bonds.lookup(id).increment(n);
   }
   assert(!bonds.lookup(id).lessThan(minBondSlots), "the bond is below the minimum");
-  operators.insert(id, Operator { key: key, payout: disclose(payout), house: hs, active: true, leftTime: 0, group: 1 });
+  const g = 1 as Uint<8>;
+  operators.insert(id, Operator { key: key, payout: disclose(payout), house: hs, active: true, leftTime: 0, group: g });
   if (hs) {
     houseActive = (houseActive + 1) as Uint<8>;
   } else {
     if (poolOf.member(id)) {
-      ringJoin(placeOf(id), id, disclose(prior));
+      ringJoin(g, placeOf(id), id, disclose(prior));
     }
   }
 }
@@ -648,7 +683,7 @@ export circuit linkPool(operator: Bytes<32>, sig: Ed25519Signature, pool: Curve2
   const n = poolLinks.member(pid) ? poolLinks.lookup(pid) : 0;
   if (undo) {
     assert(poolOf.member(id) && poolOf.lookup(id) == pid, "that pool doesn't back this operator");
-    assert(opened == current || committees.lookup(opened).phase != Phase.seating, "nobody leaves while a committee is being seated");
+    assert(!seatingIn(o.group), "nobody leaves while a committee is being seated");
   } else {
     assert(o.active, "that operator has left");
     assert(!o.house, "the house's operators need no pool");
@@ -662,12 +697,14 @@ export circuit linkPool(operator: Bytes<32>, sig: Ed25519Signature, pool: Curve2
         const was = operators.lookup(old);
         assert(!was.active, "that pool's operator is still active");
         assert(blockTimeGte((was.leftTime + 2 * epochSecs) as Uint<64>), "a pool sits out two epoch lengths after its operator left");
-        assert(current == 0 || !seatedIn(current, old) || blockTimeGte((committees.lookup(current).since + 4 * epochSecs + 4 * answerSecs) as Uint<64>), "that pool's last operator is still in the serving committee");
+        const cur = currentOf.lookup(was.group);
+        assert(cur == 0 || !seatedIn(cur, old) || blockTimeGte((committees.lookup(cur).since + 4 * epochSecs + 4 * answerSecs) as Uint<64>), "that pool's last operator is still in the serving committee");
       } else {
         // the pool revoked `old`, which is no longer its concern whatever it has done since:
         // only a seat it already held then still holds the pool
         assert(!poolFreed.member(pid) || blockTimeGte((poolFreed.lookup(pid) + 2 * epochSecs) as Uint<64>), "a pool sits out two epoch lengths after its operator left");
-        assert(current == 0 || !poolSeat.member(pid) || poolSeat.lookup(pid) < current || !seatedIn(current, old) || blockTimeGte((committees.lookup(current).since + 4 * epochSecs + 4 * answerSecs) as Uint<64>), "that pool's last operator is still in the serving committee");
+        const cur = currentOf.lookup(operators.lookup(old).group);
+        assert(cur == 0 || !poolSeat.member(pid) || poolSeat.lookup(pid) < cur || !seatedIn(cur, old) || blockTimeGte((committees.lookup(cur).since + 4 * epochSecs + 4 * answerSecs) as Uint<64>), "that pool's last operator is still in the serving committee");
       }
     }
   }
@@ -680,7 +717,7 @@ export circuit linkPool(operator: Bytes<32>, sig: Ed25519Signature, pool: Curve2
     poolSeat.insert(pid, lastSeat.member(id) ? lastSeat.lookup(id) : 0);
     if (o.active) {
       operators.insert(id, Operator { ...o, active: false, leftTime: at });
-      ringLeave(listed.lookup(pid));
+      ringLeave(o.group, listed.lookup(pid));
     }
   } else {
     if (poolOperator.member(pid)) {
@@ -692,7 +729,7 @@ export circuit linkPool(operator: Bytes<32>, sig: Ed25519Signature, pool: Curve2
     poolKeys.insert(pid, key);
     poolOperator.insert(pid, id);
     poolOf.insert(id, pid);
-    ringJoin(listed.lookup(pid), id, disclose(prior));
+    ringJoin(o.group, listed.lookup(pid), id, disclose(prior));
   }
 }
 
@@ -704,13 +741,13 @@ export circuit leave(now: Uint<64>): [] {
   assert(operators.member(id), "not a registered operator");
   const o = operators.lookup(id);
   assert(o.active, "already left");
-  assert(opened == current || committees.lookup(opened).phase != Phase.seating, "nobody leaves while a committee is being seated");
+  assert(!seatingIn(o.group), "nobody leaves while a committee is being seated");
   operators.insert(id, Operator { ...o, active: false, leftTime: at });
   if (o.house) {
     houseActive = (houseActive - 1) as Uint<8>;
   } else {
     if (poolOf.member(id)) {
-      ringLeave(placeOf(id));
+      ringLeave(o.group, placeOf(id));
     }
   }
 }
@@ -726,13 +763,13 @@ export circuit standDown(operator: Bytes<32>, now: Uint<64>): [] {
   const o = operators.lookup(id);
   assert(o.active, "that operator isn't active");
   assert(bonds.lookup(id).lessThan(minBondSlots), "its bond isn't below the minimum");
-  assert(opened == current || committees.lookup(opened).phase != Phase.seating, "nobody leaves while a committee is being seated");
+  assert(!seatingIn(o.group), "nobody leaves while a committee is being seated");
   operators.insert(id, Operator { ...o, active: false, leftTime: at });
   if (o.house) {
     houseActive = (houseActive - 1) as Uint<8>;
   } else {
     if (poolOf.member(id)) {
-      ringLeave(placeOf(id));
+      ringLeave(o.group, placeOf(id));
     }
   }
 }
@@ -757,10 +794,12 @@ export circuit withdraw(slots: Uint<16>): [] {
     assert(!bonds.lookup(id).lessThan(minBondSlots), "an active operator keeps the minimum bond");
   } else {
     assert(blockTimeGte((o.leftTime + epochSecs) as Uint<64>), "the bond waits one epoch length after leaving");
-    assert(opened == current || committees.lookup(opened).phase == Phase.failed || !seatedIn(opened, id), "the bond waits while its seat is in a committee whose ceremony is running");
-    if (current > 0) {
-      const since = committees.lookup(current).since;
-      if (seatedIn(current, id)) {
+    const op = openedOf.lookup(o.group);
+    const cur = currentOf.lookup(o.group);
+    assert(op == cur || committees.lookup(op).phase == Phase.failed || !seatedIn(op, id), "the bond waits while its seat is in a committee whose ceremony is running");
+    if (cur > 0) {
+      const since = committees.lookup(cur).since;
+      if (seatedIn(cur, id)) {
         assert(blockTimeGte((since + 4 * epochSecs + 4 * answerSecs) as Uint<64>), "a serving seat keeps its bond until its committee is replaced or has overstayed");
       } else {
         assert(blockTimeGte((since + 4 * answerSecs) as Uint<64>), "the bond waits until the last committee's requests can be settled");
@@ -799,7 +838,7 @@ circuit review(e: Uint<64>, at: Uint<64>): [] {
             houseActive = (houseActive - 1) as Uint<8>;
           } else {
             if (poolOf.member(id)) {
-              ringLeave(placeOf(id));
+              ringLeave(o.group, placeOf(id));
             }
           }
         }
@@ -815,11 +854,11 @@ circuit review(e: Uint<64>, at: Uint<64>): [] {
   }
 }
 
-// Anyone opens the next epoch's committee, giving the time now; its seats must be filled within
+// Anyone opens group `group`'s next epoch's committee, giving the time now; its seats must be filled within
 // one ceremony length from now. Only when the newest epoch opened has failed, or is being served and
 // has served its epoch length. The seats of the failed one, of the one serving and of the one
 // served before it (for what it missed while handing over) are reviewed, and the size follows
-// the number of independents i and of active house operators:
+// the number of the group's independents i and of active house operators:
 //   i = 0         1 of 1, a house seat;
 //   i = 1 to 3    a threshold of 3: the independents and enough of the house to make 5 (so
 //                 from 3 independents the house is below the threshold), or 4 if the house is
@@ -837,8 +876,13 @@ circuit review(e: Uint<64>, at: Uint<64>): [] {
 //   i = 3         2 of 3;   i = 4   3 of 4;   i = 5   3 of 5;
 //   i >= 6        4 of 6, and 4 of 7 from seven, as before.
 // Returns the epoch opened, or 0 if none was: the review's stand-downs stand either way.
-export circuit openEpoch(now: Uint<64>): Uint<64> {
+export circuit openEpoch(group: Uint<8>, now: Uint<64>): Uint<64> {
+  const g = disclose(group);
   const at = timeNow(disclose(now));
+  assert(g >= 1 && g <= groups, "no such group");
+  const opened = openedOf.lookup(g);
+  const current = currentOf.lookup(g);
+  const previous = previousOf.lookup(g);
   if (opened != current) {
     assert(committees.lookup(opened).phase == Phase.failed, "the newest epoch's ceremony is still running");
     review(opened, at);
@@ -853,7 +897,7 @@ export circuit openEpoch(now: Uint<64>): Uint<64> {
   if (previous > 0) {
     review(previous, at);
   }
-  const i = independents;
+  const i = independentsOf.lookup(g);
   const retired = houseRetired;
   const h = (retired ? 0 : houseActive) as Uint<8>;
   const mine7 = (i >= 7 ? 7 : i) as Uint<8>;
@@ -874,9 +918,10 @@ export circuit openEpoch(now: Uint<64>): Uint<64> {
   const n = (many ? mine7 + house7 : (few ? mine3 + house5 : (alone ? mine5 : 1))) as Uint<8>;
   const t = (many ? 4 : (few ? 3 : (alone ? (mine5 == 3 ? 2 : 3) : 1))) as Uint<8>;
   const mine = (many ? mine7 : (few ? mine3 : (alone ? mine5 : 0))) as Uint<8>;
-  const e = (opened + 1) as Uint<64>;
-  opened = e;
-  committees.insert(e, Committee { n: n, t: t, indepSeats: mine, phase: Phase.seating, seated: 0, dealt: 0, dealBy: (at + ceremonySecs) as Uint<64>, since: 0, group: 1 });
+  const e = (epochs + 1) as Uint<64>;
+  epochs = e;
+  openedOf.insert(g, e);
+  committees.insert(e, Committee { n: n, t: t, indepSeats: mine, phase: Phase.seating, seated: 0, dealt: 0, dealBy: (at + ceremonySecs) as Uint<64>, since: 0, group: g });
   return e;
 }
 
@@ -920,11 +965,12 @@ export circuit seat(e: Uint<64>, now: Uint<64>): [] {
   assert(c.phase == Phase.seating, "that committee isn't seating");
   assert(blockTimeLt(c.dealBy), "the time for seating is over");
   if (c.seated < c.indepSeats) {
-    const nx = ringNext.lookup(cursor);
-    const i = nx == 0 ? ringNext.lookup(0) : nx;
+    const g = c.group;
+    const nx = ringNext.lookup(ringKey(g, cursorOf.lookup(g)));
+    const i = nx == 0 ? ringNext.lookup(ringKey(g, 0)) : nx;
     assert(i != 0, "the ring is empty");
     const id = ringOp.lookup(i);
-    cursor = i;
+    cursorOf.insert(g, i);
     place(ee, c, id, operators.lookup(id), at);
   } else {
     const k0 = houseNext;
@@ -1027,7 +1073,7 @@ circuit fineUnfinished(e: Uint<64>, at: Uint<64>, evict: Boolean): [] {
           houseActive = (houseActive - 1) as Uint<8>;
         } else {
           if (poolOf.member(id)) {
-            ringLeave(placeOf(id));
+            ringLeave(o.group, placeOf(id));
           }
         }
       }
@@ -1051,8 +1097,8 @@ export circuit finish(e: Uint<64>, now: Uint<64>): Boolean {
   assert(c.phase == Phase.seating || c.phase == Phase.dealing, "that ceremony is over");
   if (c.phase == Phase.dealing && c.dealt == c.n) {
     committees.insert(ee, Committee { ...c, phase: Phase.serving, since: at });
-    previous = current;
-    current = ee;
+    previousOf.insert(c.group, currentOf.lookup(c.group));
+    currentOf.insert(c.group, ee);
     if (c.indepSeats == c.n) {
       houseRetired = true;
     }
@@ -1065,8 +1111,8 @@ export circuit finish(e: Uint<64>, now: Uint<64>): Boolean {
   }
   if (enough) {
     committees.insert(ee, Committee { ...c, phase: Phase.serving, since: at });
-    previous = current;
-    current = ee;
+    previousOf.insert(c.group, currentOf.lookup(c.group));
+    currentOf.insert(c.group, ee);
     if (c.indepSeats == c.n) {
       houseRetired = true;
     }
@@ -1092,11 +1138,11 @@ circuit keyOf(e: Uint<64>, i: Uint<8>): JubjubPoint {
 // committee answers. No witness is called here. Returns the request id.
 circuit takeRequest(group: Uint<8>, at: Uint<64>, requester: Bytes<32>, tag: Bytes<32>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
   assert(group >= 1 && group <= groups, "no such group");
+  const current = currentOf.lookup(group);
   assert(current > 0, "no committee is serving yet");
-  assert(committees.lookup(current).group == group, "that group has no committee serving");
   assert(blockTimeLt((committees.lookup(current).since + 4 * epochSecs) as Uint<64>), "the serving committee has overstayed: a new epoch must open first");
-  assert(pending.lessThan(maxPending), "too many requests are waiting to be settled");
-  pending.increment(1);
+  assert(pendingOf.lookup(group).lessThan(maxPending), "too many requests are waiting to be settled");
+  pendingOf.lookup(group).increment(1);
   const number = nextRequest;
   const id = requestIdOf(kernel.self(), number, requester, tag);
   nextRequest = (number + 1) as Uint<64>;
@@ -1229,7 +1275,7 @@ export circuit finalise(id: Bytes<32>, s: Vector<4, Uint<8>>, bountyTo: UserAddr
   const enough = timelyOf(r.number, c.n) >= c.t;
   const free = r.slot && enough;
   if (free) {
-    pending.decrement(1);
+    pendingOf.lookup(r.group).decrement(1);
   }
   if (finaliseBounty > 0 && r.fee >= finaliseBounty && (enough || blockTimeLt(r.deadline))) {
     requests.insert(rid, Request { ...r, status: Status.fulfilled, output: out, slot: r.slot && !free, fee: (r.fee - finaliseBounty) as Uint<128> });
@@ -1282,7 +1328,7 @@ export circuit settle(id: Bytes<32>, tipTo: UserAddress): [] {
   assert(blockTimeGte(r.deadline), "deadline has not passed");
   const c = committees.lookup(r.epoch);
   if (r.slot) {
-    pending.decrement(1);
+    pendingOf.lookup(r.group).decrement(1);
   }
   const timely = timelyOf(r.number, c.n);
   if (timely >= c.t) {
@@ -1347,8 +1393,8 @@ export circuit claim(): [] {
 export circuit recommend(i: Uint<8>, next: ContractAddress): [] {
   const ii = disclose(i);
   const to = disclose(next).bytes;
-  assert(current > 0, "no committee is serving yet");
-  const e = current;
+  const e = currentOf.lookup(1);
+  assert(e > 0, "no committee is serving yet");
   const c = committees.lookup(e);
   assert(ii >= 1 && ii <= c.n, "no such position");
   assert(disclose(same(ecMulGenerator(operatorSecret() as JubjubScalar), seats.lookup(seatKey(e, ii)))), "not this position's holder");
@@ -1358,7 +1404,8 @@ export circuit recommend(i: Uint<8>, next: ContractAddress): [] {
   const k = voteKey(e, to);
   const n = ((votes.member(k) ? votes.lookup(k) : 0) + 1) as Uint<8>;
   votes.insert(k, n);
-  if (n * 3 >= c.n * 2 && backedEpoch != e && (c.n > 1 || independents == 0)) {
+  const previous = previousOf.lookup(1);
+  if (n * 3 >= c.n * 2 && backedEpoch != e && (c.n > 1 || independentsOf.lookup(1) == 0)) {
     if (previous > 0 && backedEpoch == previous && backed == to) {
       successor = to;
       successorEpoch = e;
