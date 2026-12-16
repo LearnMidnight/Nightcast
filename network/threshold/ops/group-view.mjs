@@ -20,9 +20,14 @@ const links = (m, g) => ({
   lookup: (p) => m.lookup(ringKey(g, p)),
 });
 
-/** Ledger `l` as group `g` sees it (group 1 if not given). */
-export const inGroup = (l, g = 1n) => {
-  if (!l || l.currentOf === undefined) return l;
+// A view keeps the ledger it was made from here, so a view of a view is made from the ledger itself (otherwise the
+// ring's links would be keyed by group twice).
+const RAW = Symbol('the ledger itself');
+
+/** Ledger `l` as group `g` sees it (group 1 if not given). `l` may itself be a view. */
+export const inGroup = (v, g = 1n) => {
+  if (!v || v.currentOf === undefined) return v;
+  const l = v[RAW] ?? v;
   const gg = BigInt(g);
   const own = {
     group: gg,
@@ -36,7 +41,7 @@ export const inGroup = (l, g = 1n) => {
     ringPrev: () => links(l.ringPrev, gg),
   };
   return new Proxy(l, {
-    get: (t, k) => (Object.hasOwn(own, k) ? (typeof own[k] === 'function' ? own[k]() : own[k]) : Reflect.get(t, k)),
+    get: (t, k) => (k === RAW ? t : Object.hasOwn(own, k) ? (typeof own[k] === 'function' ? own[k]() : own[k]) : Reflect.get(t, k)),
     has: (t, k) => Object.hasOwn(own, k) || Reflect.has(t, k),
   });
 };
