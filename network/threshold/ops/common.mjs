@@ -28,6 +28,8 @@ export const errorText = (e) => {
   for (let x = e, i = 0; x && i < 6; x = x.cause, i++) parts.push(x instanceof Error ? `${x.name}: ${x.message}` : String(x));
   return parts.join(' <- ').replace(/\s+/g, ' ').slice(0, 900);
 };
+export { HICCUP_PAUSES_MS, indexerHiccup, throughHiccups } from './hiccups.mjs';
+import { throughHiccups } from './hiccups.mjs';
 export const jsonText = (v) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x instanceof Uint8Array ? hex(x) : x), 2) + '\n';
 
 // ------------------------------------------------------------------ the contract
@@ -186,7 +188,7 @@ export const withChain = async ({ network = 'preprod', proofServerPort, proofSer
     try {
       const providers = contractProviders(session, wallet, BUILD);
       const readState = async (a = address) => {
-        const r = await providers.publicDataProvider.queryContractState(a);
+        const r = await throughHiccups(() => providers.publicDataProvider.queryContractState(a), 'reading the contract');
         if (!r) return null;
         return (r.contractState ?? r).deserialize({ v9: ContractState });
       };

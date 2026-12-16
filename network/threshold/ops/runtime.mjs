@@ -14,7 +14,7 @@ import { ContractState, unshieldedToken } from '@midnight-ntwrk/midnight-js-prot
 import { MidnightBech32m, UnshieldedAddress } from '@midnightntwrk/wallet-sdk-address-format';
 import { filter, firstValueFrom } from 'rxjs';
 import { STALE_DUST_BOOKING_MS, TX_TTL_SECONDS, blockfrostProjectId, connect, walletBalances } from '@nightcast/deploy';
-import { errorText, ledgerOf, say, sleep, succeeded, tn, withChain } from './common.mjs';
+import { errorText, ledgerOf, say, sleep, succeeded, throughHiccups, tn, withChain } from './common.mjs';
 import { describeTx, dustText, txText } from './threshold.mjs';
 import { bookingWatch, restartForBookings, syncMark } from './wallet-watch.mjs';
 
@@ -22,7 +22,7 @@ import { bookingWatch, restartForBookings, syncMark } from './wallet-watch.mjs';
 export const readContract = async ({ network = 'preprod', proofServerPort, proofServerUrl, address }) => {
   const session = await connect(network, { proofServerPort, proofServerUrl, projectId: blockfrostProjectId(network), waitForBlockfrost: true });
   try {
-    const r = await indexerPublicDataProvider(session.config.indexer, session.config.indexerWS).queryContractState(address);
+    const r = await throughHiccups(() => indexerPublicDataProvider(session.config.indexer, session.config.indexerWS).queryContractState(address), 'reading the contract');
     if (!r) throw new Error(`the indexer shows no contract at ${address}`);
     return ledgerOf((r.contractState ?? r).deserialize({ v9: ContractState }));
   } finally {
