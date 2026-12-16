@@ -30,6 +30,7 @@ export const trackRecord = (l, keys, now) => {
     ops.set(key, {
       id: key,
       house: !!o.house,
+      group: o.group === undefined ? 1 : Number(o.group),
       active: !!o.active,
       leftTime: o.active ? null : Number(o.leftTime),
       pool: l.poolOf.member(id) ? Number(l.listed.lookup(l.poolOf.lookup(id))) : null,
@@ -46,7 +47,8 @@ export const trackRecord = (l, keys, now) => {
   // Every committee: who sat where, and how its ceremony went.
   const epochs = [];
   const seatsOf = new Map(); // epoch -> [{ position, op }]
-  for (let e = 1n; e <= BigInt(l.opened); e++) {
+  // epochs are numbered across all groups (`epochs`); a contract without groups has only `opened`
+  for (let e = 1n; e <= BigInt(l.epochs ?? l.opened); e++) {
     if (!l.committees.member(e)) continue;
     const c = l.committees.lookup(e);
     const phase = PHASES[Number(c.phase)] ?? String(c.phase);
@@ -69,7 +71,7 @@ export const trackRecord = (l, keys, now) => {
       }
     }
     seatsOf.set(e, seated);
-    epochs.push({ epoch: Number(e), n: Number(c.n), t: Number(c.t), indepSeats: Number(c.indepSeats), phase, seated: Number(c.seated), dealt: Number(c.dealt), since: Number(c.since) || null });
+    epochs.push({ epoch: Number(e), group: c.group === undefined ? 1 : Number(c.group), n: Number(c.n), t: Number(c.t), indepSeats: Number(c.indepSeats), phase, seated: Number(c.seated), dealt: Number(c.dealt), since: Number(c.since) || null });
   }
 
   // Every request, against the seats of the committee that answers it.

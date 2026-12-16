@@ -220,6 +220,7 @@ The contract change is built in three steps, each compiled and checked in CI (`t
   - **A group is "between epochs"** for `split` and `rejoin` when its serving epoch has served its length and nothing newer is open (or its newest failed). `split` also needs the serving committee to still take requests.
   - **The buffer:** a group that has taken in another's members needs four whole epochs at eight or more (instead of two) before it splits; it goes back to two after that split.
   - `recommend` still counts group 1's committees only.
+- **Operator tools (16 Dec):** the keeper's duties (`ops/duties.mjs`) cover every live group: each group's ceremony and next epoch; `split` in place of opening the next epoch once a group has waited its epochs; `finishSplit` with the cut worked out from the value (`splitCut` in `ops/group-view.mjs`, the same cut net-check has the contract accept) once the split's request is settled; and `rejoin`, with its places, for a group below four. An operator deals in its seat in any group's ceremony, joins the group the contract will pick (`pickGroupOf`, and `priorOf` in that group's ring), and `status` shows its group. `ops.mjs status` lists each group, and `request` and the agent take `--group`. The SDK helper to list and compare groups (#124) is still to come.
 
 1. Write the in-memory checks above with each step, then the contract change.
 2. A `PNET=groups` network on Preview, and the split tests added to the test plan.

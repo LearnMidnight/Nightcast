@@ -3,7 +3,7 @@
 // shared wallet to drain, and the server can never spend anyone else's money.
 //
 //   node network/threshold/ops/agent.mjs --network preview --wallet <the agent's wallet file>
-//        [--dir <folder for its log>] [--proof-server-port 6305]
+//        [--dir <folder for its log>] [--proof-server-port 6305] [--group <n>: the group it asks, 1 if not given]
 // The contract is the deployment record's (NIGHTCAST_TNET_RECORD, or deployments/<network>.json).
 // Tools and protocol: agent-core.mjs. Messages go to stderr; stdout carries only MCP's JSON-RPC.
 
@@ -25,7 +25,7 @@ const { handle, tools } = await import('./agent-core.mjs');
 const { values } = parseArgs({
   options: {
     network: { type: 'string', default: 'preview' }, wallet: { type: 'string' }, dir: { type: 'string' },
-    'proof-server-port': { type: 'string', default: '6305' },
+    'proof-server-port': { type: 'string', default: '6305' }, group: { type: 'string', default: '1' },
   },
 });
 if (!values.wallet) throw new Error('--wallet <file>: the agent\'s own wallet, which pays its fees');
@@ -66,7 +66,7 @@ const backend = {
     const before = await read();
     if (before.current === 0n) throw new Error('no committee is serving yet: nothing would answer');
     const hr = await h(`agent-requester-${Date.now()}`, { requesterSecret: webcrypto.getRandomValues(new Uint8Array(32)), answerSecs: l0.answerSecs });
-    await call(`request (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(1n, tag, stamp(lead), { bytes: meBytes }));
+    await call(`request (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(BigInt(values.group), tag, stamp(lead), { bytes: meBytes }));
     await shown((x) => x.nextRequest > before.nextRequest, 'the request');
     const l = await read();
     // Ours: the newest request with our tag and our refund address.

@@ -2,6 +2,7 @@
 // that stops and starts again picks up exactly where the chain is, and so this can be tested
 // without a chain. Nothing here talks to the chain or holds a secret.
 import { T, hex } from './common.mjs';
+import { groupViews, hasGroups, pickGroupOf, rejoinPriors, splitCut } from './group-view.mjs';
 import { cellKeyOf, positionOf, seatKeyOf, shareKeyOf } from './threshold.mjs';
 import { dealTurn, keeperRank } from './turns.mjs';
 
@@ -35,7 +36,10 @@ export const MARGIN = 120n;
  * Its own duties: answer a request for one of its seats (paid if before the deadline; after it, still
  * useful while the request has no value yet), deal in a ceremony it is seated in, claim what it has
  * earned. Keeper duties: finish a ceremony, fill a seat, finalise a request with enough answers,
- * settle one past its deadline, open the next epoch, stand down an operator below the minimum bond.
+ * settle one past its deadline, open the next epoch, stand down an operator below the minimum bond;
+ * and with groups (docs/GROUPS.md): split a group that has waited its epochs at eight or more,
+ * finish a split once its request is settled, and rejoin a group below four into another. The
+ * keeper does these for every group, whichever group its operator is in.
  */
 export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
   const out = [];
@@ -57,9 +61,11 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
   // Late answers after the timely ones.
   out.sort((a, b) => Number(b.urgent) - Number(a.urgent));
 
-  // ---- its own: dealing in the newest ceremony
-  if (l.opened > 0n) {
-    const e = l.opened;
+  // ---- its own: dealing in a group's newest ceremony
+  const views = groupViews(l);
+  for (const v of views) {
+    if (v.opened === 0n) continue;
+    const e = v.opened;
     const c = l.committees.lookup(e);
     const d = positionIn(e);
     // Dealing began when the last seat was taken, which set dealBy a ceremony length on.
@@ -84,9 +90,10 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
   if (!keeper) return out;
   const keeperFrom = out.length;
 
-  // ---- keeper: the ceremony
-  if (l.opened > 0n && l.opened !== l.current) {
-    const e = l.opened;
+  // ---- keeper: each group's ceremony
+  for (const v of views) {
+    if (!(v.opened > 0n && v.opened !== v.current)) continue;
+    const e = v.opened;
     const c = l.committees.lookup(e);
     if (c.phase === T.Phase.dealing && c.dealt === c.n) out.push({ key: `finish:${e}`, what: `finish epoch ${e}'s ceremony (every dealer has finished)`, circuit: 'finish', keeper: true, epoch: e });
     else if ((c.phase === T.Phase.dealing || c.phase === T.Phase.seating) && now >= c.dealBy + 60n) out.push({ key: `finish:${e}`, what: `finish epoch ${e}'s ceremony (its deadline has passed)`, circuit: 'finish', keeper: true, epoch: e });
@@ -105,21 +112,51 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
     if (!q.settled && now >= q.deadline + 60n) out.push({ key: `settle:${hex(rid)}`, what: `settle request ${q.number} (its deadline has passed)`, circuit: 'settle', keeper: true, rid });
   }
 
-  // ---- keeper: the next epoch
-  const failed = l.opened !== l.current && l.committees.lookup(l.opened).phase === T.Phase.failed;
-  const over = l.opened === l.current && (l.current === 0n || now >= l.committees.lookup(l.current).since + l.epochSecs + 60n);
-  if ((failed || over) && committeeFor(Number(l.independents), Number(l.houseActive), l.houseRetired === true)) {
-    const next = (l.epochs ?? l.opened) + 1n;
-    out.push({ key: `open:${next}`, group: l.group ?? 1n, what: `open epoch ${next}${failed ? ` (epoch ${l.opened}'s ceremony failed)` : l.current === 0n ? '' : ` (epoch ${l.current} has served its length)`}`, circuit: 'openEpoch', keeper: true });
+  // ---- keeper: each group's next epoch, split, finished split or rejoin
+  const grouped = hasGroups(l);
+  const several = grouped && l.liveGroups >= 2n;
+  const seatingIn = (v) => v.opened !== v.current && l.committees.lookup(v.opened).phase === T.Phase.seating;
+  const splittingIn = (v) => grouped && l.splitting.member(v.group);
+  for (const v of views) {
+    const g = v.group ?? 1n;
+    const named = grouped ? `group ${g}'s ` : '';
+    if (splittingIn(v)) {
+      const r = l.requests.lookup(l.splitting.lookup(g));
+      // the split's request is answered, finalised and settled like any other (the duties above); then it can be finished
+      if (r.settled && (r.voided || r.status === T.Status.fulfilled)) {
+        const cut = splitCut(l, g, r.voided ? undefined : r.output, T.pureCircuits.splitRankOf);
+        out.push({ key: `finishsplit:${g}:${l.groups + 1n}`, what: `finish group ${g}'s split: places ${cut.goers.join(', ')} form group ${l.groups + 1n}${r.voided ? ' (its request went void: every second place)' : ''}`, circuit: 'finishSplit', keeper: true, group: g, cutRank: cut.rank, cutPlace: cut.place });
+      }
+      continue;
+    }
+    const failed = v.opened !== v.current && l.committees.lookup(v.opened).phase === T.Phase.failed;
+    const over = v.opened === v.current && (v.current === 0n || now >= l.committees.lookup(v.current).since + l.epochSecs + 60n);
+    if (!failed && !over) continue;
+    const i = Number(v.independents);
+    if (several && i < 4) {
+      // a group below four opens nothing while there is another: its members move to the smallest other group
+      const h = pickGroupOf(l, g);
+      const into = h ? groupViews(l).find((x) => x.group === h) : undefined;
+      if (into && !seatingIn(into)) out.push({ key: `rejoin:${g}`, what: `rejoin group ${g} (${i} left) into group ${h}`, circuit: 'rejoin', keeper: true, group: g, into: h, priors: rejoinPriors(l, g, h) });
+      continue;
+    }
+    if (grouped && over && v.current > 0n && l.houseRetired && i >= 8 && l.groups < 16n && l.bigRun.lookup(g) >= l.needRun.lookup(g)
+      && now + MARGIN < l.committees.lookup(v.current).since + 4n * l.epochSecs) {
+      out.push({ key: `split:${g}:${l.splits + 1n}`, what: `split group ${g} (${i} in its ring, ${l.bigRun.lookup(g)} epochs at eight or more): ask its committee for the value that draws who goes`, circuit: 'split', keeper: true, group: g });
+      continue;
+    }
+    if (committeeFor(i, Number(l.houseActive), l.houseRetired === true)) {
+      const next = (l.epochs ?? v.opened) + 1n;
+      out.push({ key: `open:${g}:${next}`, group: g, what: `open ${named}epoch ${next}${failed ? ` (epoch ${v.opened}'s ceremony failed)` : v.current === 0n ? '' : ` (epoch ${v.current} has served its length)`}`, circuit: 'openEpoch', keeper: true });
+    }
   }
 
-  // ---- keeper: an operator below the minimum bond (not while a committee is being seated)
-  const seating = l.opened !== l.current && l.committees.lookup(l.opened).phase === T.Phase.seating;
-  if (!seating) {
-    for (const [oid, o] of l.operators) {
-      if (!o.active || hex(oid) === mine) continue;
-      if (l.bonds.lookup(oid).read() < l.minBondSlots) out.push({ key: `standdown:${hex(oid)}`, what: `stand down ${hex(oid).slice(0, 12)} (bond below the minimum)`, circuit: 'standDown', keeper: true, operator: oid });
-    }
+  // ---- keeper: an operator below the minimum bond (not while its group's committee is being seated, or the group is splitting)
+  const steady = new Map(views.map((v) => [v.group ?? 1n, !seatingIn(v) && !splittingIn(v)]));
+  for (const [oid, o] of l.operators) {
+    if (!o.active || hex(oid) === mine) continue;
+    if (!steady.get(grouped ? o.group : 1n)) continue;
+    if (l.bonds.lookup(oid).read() < l.minBondSlots) out.push({ key: `standdown:${hex(oid)}`, what: `stand down ${hex(oid).slice(0, 12)} (bond below the minimum)`, circuit: 'standDown', keeper: true, operator: oid });
   }
 
   // ---- whose turn each keeper duty is: a ceremony's seats and its finish each go to one keeper first
