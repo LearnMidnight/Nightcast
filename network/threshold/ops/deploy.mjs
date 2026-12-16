@@ -176,7 +176,7 @@ const checkSettings = (l, inp) => [
   [`requests: fee ${tn(S.fee)}, of which ${tn(S.bounty)} to whoever finalises; ${S.misses} missed answering times allowed; ${S.pending} open at once`, l.requestFee === S.fee && l.finaliseBounty === S.bounty && l.allowedMisses === S.misses && l.maxPending === S.pending],
   ['the house is the four operator ids given', l.house.length === 4 && l.house.every((h, k) => hex(h) === hex(inp.house[k]))],
   ['the pool list is the commitment given, and none of it is loaded yet', hex(l.poolsRoot) === hex(inp.poolsRoot) && hex(l.poolsNext) === hex(inp.poolsRoot) && l.poolCount === 0n],
-  ['no epoch, no operators and no requests yet', l.current === 0n && l.opened === 0n && l.independents === 0n && l.houseActive === 0n && !l.houseRetired && l.nextRequest === 0n],
+  ['no epoch, no operators and no requests yet', l.current === 0n && l.opened === 0n && l.independents === 0n && l.houseActive === 0n && !l.houseRetired && (l.groups === undefined || l.groups === 1n) && l.nextRequest === 0n],
 ];
 
 // ------------------------------------------------------------------ the modes

@@ -289,7 +289,7 @@ if (mode === 'status') {
         const hr = await handle(`tnet-requester-${Date.now()}`, { requesterSecret: webcrypto.getRandomValues(new Uint8Array(32)), answerSecs: l0.answerSecs });
         const tag = new Uint8Array(32);
         tag.set(new TextEncoder().encode(String(a ?? 'test')).subarray(0, 32));
-        await call(`request "${a ?? 'test'}" (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(tag, stamp(lead), { bytes: meBytes }));
+        await call(`request "${a ?? 'test'}" (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(1n, tag, stamp(lead), { bytes: meBytes }));
         await shown((x) => x.nextRequest > before.nextRequest, 'the request');
         const l = await read();
         let rid, q;

@@ -395,7 +395,7 @@ const main = async () => {
     // On 3 Dec 2026 this landed and failed on chain three times running (FailFallible). A finding, not a reason to stop.
     const direct = journal.directFailed ? undefined : await step('direct', 'requestFor from the wallet itself (it pays the fee)', 'requestFor', async () => {
       const at = stamp(lead);
-      return oh.callTx.requestFor(tag1, at, bucketOf(at), refundTo);
+      return oh.callTx.requestFor(1n, tag1, at, bucketOf(at), refundTo);
     }, async (r) => {
       const id = hex(r.private.result);
       const ol = await until(async () => { const l = await ledgerAt(O, oAddr); return l.requests.member(fromHex(id)) && hex(l.lastRequest) === id ? l : undefined; }, 'the wallet\'s request');

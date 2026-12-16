@@ -66,7 +66,7 @@ const backend = {
     const before = await read();
     if (before.current === 0n) throw new Error('no committee is serving yet: nothing would answer');
     const hr = await h(`agent-requester-${Date.now()}`, { requesterSecret: webcrypto.getRandomValues(new Uint8Array(32)), answerSecs: l0.answerSecs });
-    await call(`request (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(tag, stamp(lead), { bytes: meBytes }));
+    await call(`request (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(1n, tag, stamp(lead), { bytes: meBytes }));
     await shown((x) => x.nextRequest > before.nextRequest, 'the request');
     const l = await read();
     // Ours: the newest request with our tag and our refund address.

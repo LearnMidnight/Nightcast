@@ -208,6 +208,12 @@ That is 23 circuits, up from 20. Deploying already happens in parts (10 circuits
 
 ## Next
 
-1. Write the in-memory checks above, then the contract change, compiled and checked in CI (`threshold-net.yml`).
+The contract change is built in three steps, each compiled and checked in CI (`threshold-net.yml`) before the next:
+
+- **G1, groups-ready (16 Dec):** every operator, committee and request carries a group, `groups` counts them (1), and `request(group, …)` and `requestFor(group, …)` name the group, refusing any group but 1. Nothing else changes, so a network deployed from it behaves exactly as today's.
+- **G2:** per-group rings, epochs and request counts, the joining rule, and rejoin.
+- **G3:** `split` and `finishSplit`, with the draw from Nightcast's own value.
+
+1. Write the in-memory checks above with each step, then the contract change.
 2. A `PNET=groups` network on Preview, and the split tests added to the test plan.
 3. A cryptographer's and an auditor's review before Mainnet, as for everything in the threshold network.
