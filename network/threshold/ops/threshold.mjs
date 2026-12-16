@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import { ecMul, ecMulGenerator } from '@midnight-ntwrk/compact-runtime';
 import { LedgerParameters, Transaction } from '@midnight-ntwrk/midnight-js-protocol/v9';
 import { R, T, errorText, hex, randomScalar, readJson, writeSecret } from './common.mjs';
+import { priorIn } from './group-view.mjs';
 
 export const short = (b) => hex(b).slice(0, 12);
 export const isZero = (b) => /^0+$/.test(hex(b));
-/** The occupied place in the ring just before `place` (0: none). */
-export const priorOf = (l, place) => { let best = 0n; for (const [p] of l.ringOp) if (p < place && p > best) best = p; return best; };
+/** The occupied place just before `place` in the ring a newly linked operator joins (its group's, with groups; 0: none). */
+export const priorOf = (l, place, g) => (g === undefined ? priorIn(l, place) : priorIn(l, place, g));
 export const phaseName = (p) => Object.keys(T.Phase).find((k) => T.Phase[k] === p) ?? String(p);
 /** The proof system's field: a parcel's share and pad are added in it. */
 export const FP = 52435875175126190479447740508185965837690552500527637822603658699938581184513n;

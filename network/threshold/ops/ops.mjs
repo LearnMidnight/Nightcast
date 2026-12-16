@@ -22,7 +22,7 @@
  *                                     a run that stops can go on where it stopped.
  *         finish                      end the ceremony; every key in <dir> then opens its share
  *                                     from the chain and checks it against its share key
- *         request[:<tag>]             ask the serving committee for a value (pays the fee)
+ *         request[:<tag>]             ask the serving committee for a value (pays the fee; --group <n> names the group, 1 if not given)
  *         answer[:<key>]              one seat's answer to the last request made here, or every
  *                                     seat's whose key is in <dir>
  *         finalise                    combine the answers into the value (paid the bounty)
@@ -82,6 +82,7 @@ import {
   cellKeyOf, clock, isZero, modn, phaseName, polynomialFile as polynomialFileIn, polynomialFor as polynomialForIn, positionOf, priorOf,
   seatKeyOf, seatedIn as seatedInWith, shareOf, short,
 } from './threshold.mjs';
+import { groupViews, hasGroups, openEpochArgs, requestArgs, ringOf } from './group-view.mjs';
 import { openRuntime } from './runtime.mjs';
 
 const { values, positionals } = parseArgs({
@@ -90,7 +91,7 @@ const { values, positionals } = parseArgs({
     wallet: { type: 'string' }, dir: { type: 'string' }, log: { type: 'string' }, network: { type: 'string', default: 'preprod' }, 'proof-server-port': { type: 'string', default: '6304' },
     lead: { type: 'string', default: '60' }, 'lead-link': { type: 'string', default: '240' }, 'proof-container': { type: 'string' },
     'dust-spends': { type: 'string', default: '3' }, 'dust-wait': { type: 'string', default: '120' }, stall: { type: 'string', default: '10' },
-    'open-wait': { type: 'string', default: '30' },
+    'open-wait': { type: 'string', default: '30' }, group: { type: 'string', default: '1' },
   },
 });
 const mode = positionals[0];
@@ -98,10 +99,26 @@ const record = readRecord(values.network);
 const address = record.contractAddress;
 
 
-const status = (l) => {
+const status = (all) => {
   say(`contract ${address}`);
-  say(`pool list: ${l.poolCount} places loaded${isZero(l.poolsNext) ? ', complete' : ', more to load'}`);
-  say(`epochs: serving ${l.current}, newest opened ${l.opened}${l.opened > 0n ? ` (${phaseName(l.committees.lookup(l.opened).phase)})` : ''}`);
+  say(`pool list: ${all.poolCount} places loaded${isZero(all.poolsNext) ? ', complete' : ', more to load'}`);
+  const grouped = hasGroups(all);
+  if (grouped) say(`groups: ${all.liveGroups} live of ${all.groups} made${all.splits > 0n ? `, ${all.splits} split${all.splits === 1n ? '' : 's'} so far` : ''}`);
+  for (const l of groupViews(all)) groupStatus(l, grouped);
+  const l = all;
+  say(`operators: ${l.houseRetired ? `house retired for good${l.houseActive > 0n ? ` (${l.houseActive} of its keys still registered, with no seat)` : ''}` : `${l.houseActive} house active`}`);
+  for (const [id, o] of l.operators) {
+    const place = l.poolOf.member(id) ? `pool place ${l.listed.lookup(l.poolOf.lookup(id))}` : o.house ? 'house' : 'no pool';
+    say(`  ${short(id)}  ${o.active ? 'active' : 'left  '}  bond ${l.bonds.lookup(id).read()} slots  ${place}${grouped && !o.house ? `  group ${o.group}` : ''}`);
+  }
+  say(`requests made: ${l.nextRequest}${l.nextRequest > 0n ? ` (numbered 0 to ${l.nextRequest - 1n})` : ''}; forfeited bond: ${l.forfeited} slots`);
+  if (l.backedEpoch > 0n) say(`recommended successor: ${isZero(l.successor) ? 'none yet' : `${hex(l.successor)} (since epoch ${l.successorEpoch})`}; epoch ${l.backedEpoch} backs ${hex(l.backed).slice(0, 12)}`);
+};
+
+/** One group's epochs and ring (the only group's, for a contract without groups). */
+const groupStatus = (l, grouped) => {
+  const tag = grouped ? `group ${l.group}: ` : '';
+  say(`${tag}epochs: serving ${l.current}, newest opened ${l.opened}${l.opened > 0n ? ` (${phaseName(l.committees.lookup(l.opened).phase)})` : ''}`);
   if (l.opened > 0n) {
     const c = l.committees.lookup(l.opened);
     say(`  epoch ${l.opened}: ${c.t} of ${c.n}, ${c.indepSeats} seats for independents; ${c.seated} seated, ${c.dealt} dealers finished${c.phase === T.Phase.serving ? `; serving since ${clock(c.since)}` : c.phase === T.Phase.failed ? '' : `; deadline ${clock(c.dealBy)}`}`);
@@ -111,13 +128,12 @@ const status = (l) => {
       say(`    position ${i}: ${short(l.members.lookup(sk))}${m ? `  missed ${m} answering time${m === 1 ? '' : 's'}` : ''}`);
     }
   }
-  say(`operators: ${l.houseRetired ? `house retired for good${l.houseActive > 0n ? ` (${l.houseActive} of its keys still registered, with no seat)` : ''}` : `${l.houseActive} house active`}, ${l.independents} independent in the ring${l.independents > 0n ? ` (places ${[...l.ringOp].map(([p]) => p).sort((a, b) => (a < b ? -1 : 1)).join(', ')}; last seated ${l.cursor})` : ''}`);
-  for (const [id, o] of l.operators) {
-    const place = l.poolOf.member(id) ? `pool place ${l.listed.lookup(l.poolOf.lookup(id))}` : o.house ? 'house' : 'no pool';
-    say(`  ${short(id)}  ${o.active ? 'active' : 'left  '}  bond ${l.bonds.lookup(id).read()} slots  ${place}`);
+  const places = grouped ? ringOf(l, l.group) : [...l.ringOp].map(([p]) => p).sort((a, b) => (a < b ? -1 : 1));
+  say(`  ${l.independents} independent in the ring${l.independents > 0n ? ` (places ${places.join(', ')}; last seated ${l.cursor})` : ''}`);
+  if (grouped) {
+    if (l.splitting.member(l.group)) say(`  splitting: waiting for its request ${hex(l.splitting.lookup(l.group)).slice(0, 12)} to be answered and settled`);
+    else if (l.houseRetired) say(`  split wait: ${l.bigRun.lookup(l.group)} of ${l.needRun.lookup(l.group)} epochs at eight or more`);
   }
-  say(`requests made: ${l.nextRequest}${l.nextRequest > 0n ? ` (numbered 0 to ${l.nextRequest - 1n})` : ''}; forfeited bond: ${l.forfeited} slots`);
-  if (l.backedEpoch > 0n) say(`recommended successor: ${isZero(l.successor) ? 'none yet' : `${hex(l.successor)} (since epoch ${l.successorEpoch})`}; epoch ${l.backedEpoch} backs ${hex(l.backed).slice(0, 12)}`);
 };
 
 if (mode === 'status') {
@@ -231,7 +247,7 @@ if (mode === 'status') {
         // A run that stopped goes on with the ceremony it left: only one can be running.
         const running = before !== lb.current ? lb.committees.lookup(before).phase : undefined;
         if (running === T.Phase.seating || running === T.Phase.dealing) { say(`epoch ${before} is already open (${phaseName(running)}): going on with it`); continue; }
-        const r = await call('openEpoch', 'openEpoch', async () => (await anyone()).callTx.openEpoch(lb.group ?? 1n, stamp(lead)));
+        const r = await call('openEpoch', 'openEpoch', async () => (await anyone()).callTx.openEpoch(...openEpochArgs(lb, lb.group ?? 1n, stamp(lead))));
         if (r.private?.result === 0n) { say('no committee of an allowed size can be made: nothing was opened'); continue; }
         await shown((x) => x.opened > before, 'the new epoch');
         const l = await read();
@@ -289,7 +305,8 @@ if (mode === 'status') {
         const hr = await handle(`tnet-requester-${Date.now()}`, { requesterSecret: webcrypto.getRandomValues(new Uint8Array(32)), answerSecs: l0.answerSecs });
         const tag = new Uint8Array(32);
         tag.set(new TextEncoder().encode(String(a ?? 'test')).subarray(0, 32));
-        await call(`request "${a ?? 'test'}" (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(1n, tag, stamp(lead), { bytes: meBytes }));
+        const group = BigInt(values.group); // the group asked (--group, 1 if not given)
+        await call(`request "${a ?? 'test'}" of group ${group} (fee ${tn(before.requestFee)})`, 'request', async () => hr.callTx.request(...requestArgs(before, group, tag, stamp(lead), { bytes: meBytes })));
         await shown((x) => x.nextRequest > before.nextRequest, 'the request');
         const l = await read();
         let rid, q;

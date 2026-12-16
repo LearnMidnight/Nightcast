@@ -51,6 +51,7 @@ import {
 } from './common.mjs';
 import { cellKeyOf, clock, phaseName, polynomialFor, positionOf, priorOf, seatKeyOf, shareKeyOf, shareOf, short } from './threshold.mjs';
 import { duties } from './duties.mjs';
+import { hasGroups, inGroup, inOwnGroup, openEpochArgs, pickGroupOf } from './group-view.mjs';
 import { keeperClock } from './turns.mjs';
 import { openRuntime, readContract } from './runtime.mjs';
 import { checkAgainstChain, readRelease } from './bundle.mjs';
@@ -211,8 +212,9 @@ const init = () => {
 // ------------------------------------------------------------------ status
 const status = async () => {
   const op = load();
-  const l = await readContract({ network: op.config.network, proofServerPort: op.config.proofServerPort, proofServerUrl: op.config.proofServerUrl, address: op.config.contract });
   const id = op.key.id;
+  // its own group's epochs and ring (group 1's for an operator that isn't registered)
+  const l = inOwnGroup(await readContract({ network: op.config.network, proofServerPort: op.config.proofServerPort, proofServerUrl: op.config.proofServerUrl, address: op.config.contract }), id);
   say(`contract ${op.config.contract} (${op.config.network})`);
   say(`operator ${hex(id)}${isHouse(l, id) ? ': one of the house\'s operators' : ''}`);
   say(`wallet   ${op.address}`);
@@ -227,6 +229,7 @@ const status = async () => {
     if (l.poolOf.member(id)) say(`backed by the stake pool at place ${l.listed.lookup(l.poolOf.lookup(id))} of the list${o.active ? ', so it takes its turn in the ring' : ''}`);
     else say('no stake pool backs it yet, so it isn\'t seated: link');
   }
+  if (hasGroups(l) && !o.house) say(`in group ${l.group} of ${l.liveGroups} (${l.independents} in its ring)${l.splitting.member(l.group) ? ': the group is splitting' : ''}`);
   const owed = l.earned.member(id) ? l.earned.lookup(id) : 0n;
   say(`earned and not yet claimed: ${tn(owed)}`);
   const epochs = l.opened !== l.current ? [l.current, l.opened] : [l.current];
@@ -301,6 +304,7 @@ const linkProblem = (l, id, pid) => {
   if (o.house) return 'the house\'s operators need no pool';
   if (l.poolOf.member(id)) return 'a pool backs this operator already';
   if (!l.listed.member(pid)) return 'that key isn\'t on this contract\'s list of stake pools';
+  if (hasGroups(l) && pickGroupOf(l) === 0n) return 'every group is splitting: link again once the split is finished';
   return undefined;
 };
 
@@ -404,10 +408,11 @@ const withdraw = () => withOperator(async ({ op, mine, read, call, shown, coinsF
 
 const leave = () => withOperator(async ({ op, mine, read, call, shown, stamp, coinsFirst }) => {
   const id = op.key.id;
-  const l = await read();
+  const l = inOwnGroup(await read(), id);
   if (!l.operators.member(id)) throw new Error('not registered');
   if (!l.operators.lookup(id).active) { say('already left'); return; }
   if (seatingNow(l)) throw new Error(`a committee is being seated (epoch ${l.opened}): nobody leaves until it is, try again in a few minutes`);
+  if (hasGroups(l) && !l.operators.lookup(id).house && l.splitting.member(l.group)) throw new Error(`group ${l.group} is splitting: nobody leaves it until the split is finished (usually within an answering time)`);
   await coinsFirst();
   await call('leave', 'leave', async () => (await mine()).callTx.leave(stamp()));
   await shown((x) => !x.operators.lookup(id).active, 'the leaving');
@@ -485,17 +490,31 @@ const run = () => withOperator(async ({ op, mine, anyone, handle, read, call, sh
       await shown((x) => x.requests.lookup(d.rid).settled, 'the settling');
       say(`  ${(await read()).requests.lookup(d.rid).voided ? 'void: too few answered in time, and its fee went back' : 'paid to the seats that answered in time'}`);
     } else if (d.circuit === 'openEpoch') {
-      const before = l.opened;
-      const r = await call(d.what, 'openEpoch', async () => (await anyone()).callTx.openEpoch(d.group ?? 1n, stamp()));
+      const g = d.group ?? 1n;
+      const before = inGroup(l, g).opened;
+      const r = await call(d.what, 'openEpoch', async () => (await anyone()).callTx.openEpoch(...openEpochArgs(l, g, stamp())));
       if (r.private?.result === 0n) {
         say('  no committee of an allowed size can be made yet: trying again in an hour');
         notBefore.set(d.key, Date.now() + 3_600_000);
         return;
       }
-      await shown((x) => x.opened > before, 'the new epoch');
-      const la = await read();
+      await shown((x) => inGroup(x, g).opened > before, 'the new epoch');
+      const la = inGroup(await read(), g);
       const c = la.committees.lookup(la.opened);
       say(`  epoch ${la.opened} is open: ${c.t} of ${c.n}, to be seated and dealt by ${clock(c.dealBy)}`);
+    } else if (d.circuit === 'split') {
+      await call(d.what, 'split', async () => { const at = stamp(); return (await anyone()).callTx.split(d.group, at, (at + l0.answerSecs) / l0.answerSecs); });
+      await shown((x) => x.splitting.member(d.group), 'the split begun');
+      say(`  group ${d.group} is splitting: its committee answers the split's request, and then the split is finished`);
+    } else if (d.circuit === 'finishSplit') {
+      const before = l.groups;
+      await call(d.what, 'finishSplit', async () => (await anyone()).callTx.finishSplit(d.group, d.cutRank, d.cutPlace));
+      await shown((x) => x.groups > before, 'the new group');
+      say(`  group ${before + 1n} is made; both groups open epochs of their own`);
+    } else if (d.circuit === 'rejoin') {
+      await call(d.what, 'rejoin', async () => (await anyone()).callTx.rejoin(d.group, d.priors));
+      await shown((x) => x.closed.member(d.group), 'the rejoin');
+      say(`  group ${d.group}'s members are in group ${d.into} now`);
     } else if (d.circuit === 'standDown') {
       await call(d.what, 'standDown', async () => (await anyone()).callTx.standDown(d.operator, stamp()));
       await shown((x) => !x.operators.lookup(d.operator).active, 'the stand-down');

@@ -22,7 +22,7 @@ import * as rt from '@midnight-ntwrk/compact-runtime';
 const BUILD = process.env.NIGHTCAST_TNET_CHECK_BUILD ?? fileURLToPath(new URL('./out-net', import.meta.url));
 const CONSUMER = `${BUILD.replace(/\/+$/, '')}-consumer`;
 const P = await import(pathToFileURL(join(BUILD, 'contract', 'index.js')).href);
-const { inGroup, ringKey } = await import('../ops/group-view.mjs');
+const { inGroup, ringKey, splitCut, rejoinPriors, pickGroupOf, priorIn } = await import('../ops/group-view.mjs');
 
 const r = rt.JUBJUB_SCALAR_MODULUS;
 const fp = 52435875175126190479447740508185965837690552500527637822603658699938581184513n; // the proof system's field
@@ -1061,6 +1061,8 @@ ok(pendingNow() === 0n, 'the requests left open earlier are settled (and every b
   const ranked = ringOf(1n).map((p) => ({ p, r: P.pureCircuits.splitRankOf(value, p) })).sort((a, b) => (a.r === b.r ? (a.p < b.p ? -1 : 1) : a.r < b.r ? -1 : 1));
   const cut = ranked[3];
   const goers = ranked.slice(0, 4).map((x) => x.p).sort((a, b) => (a < b ? -1 : 1)).join(' ');
+  const tool = splitCut(raw(), 1n, value, P.pureCircuits.splitRankOf);
+  ok(tool.rank === cut.r && tool.place === cut.p && tool.goers.join(' ') === goers, "the operators' tools (group-view.mjs splitCut) work out the same cut");
   await fails(call('finishSplit', [1n, ranked[4].r, ranked[4].p]), /half the group/, 'a cut that would send more than half is refused');
   await fails(call('finishSplit', [1n, ranked[2].r, ranked[2].p]), /half the group/, 'and so is one that would send fewer');
   const h = await call('finishSplit', [1n, cut.r, cut.p]);
@@ -1075,6 +1077,7 @@ ok(pendingNow() === 0n, 'the requests left open earlier are settled (and every b
   // joining: the smallest group, the older on a tie
   await register(n13);
   ok(groupOf(n13) === 1n && view(1n).independents === 5n, 'with both groups at four, a new operator joins the older, group 1');
+  ok(pickGroupOf(raw()) === 2n && priorIn(raw(), 14n) === ringOf(2n).at(-1), "the operators' tools (group-view.mjs) send the next to group 2, after its last place");
   await register(n14);
   ok(groupOf(n14) === 2n && placesOf(2n) === `${goers} 14`, 'the next joins the smaller, group 2, at its place in that ring');
   books('after two operators joined two groups');
@@ -1111,6 +1114,7 @@ ok(pendingNow() === 0n, 'the requests left open earlier are settled (and every b
   ok((await openG(2n)) === 0n && view(2n).opened === 9n, 'with another group there, a group of three opens no epoch of its own');
   const g1 = new Set(ringOf(1n));
   const priors = ringOf(2n).map((p) => { let b = 0n; for (const k of g1) if (k < p && k > b) b = k; g1.add(p); return b; });
+  ok(pickGroupOf(raw(), 2n) === 1n && rejoinPriors(raw(), 2n, 1n).join(' ') === [...priors, 0n, 0n, 0n].slice(0, 3).join(' '), "the operators' tools (group-view.mjs) pick the same group and places for the rejoin");
   await fails(call('rejoin', [2n, [0n, 0n, 0n]]), /place before|isn't a place/, 'its members must go to their places in the other ring');
   const to = await call('rejoin', [2n, [...priors, 0n, 0n, 0n].slice(0, 3)]);
   ok(to === 1n && raw().closed.member(2n) && raw().liveGroups === 1n && view(1n).independents === 7n && view(2n).independents === 0n && ringOf(1n).every((p) => groupOf(raw().ringOp.lookup(p)) === 1n),
