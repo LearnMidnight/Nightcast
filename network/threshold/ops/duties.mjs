@@ -109,7 +109,8 @@ export const duties = (l, { id, now, claimAt = 1_000_000n, keeper = true }) => {
   const failed = l.opened !== l.current && l.committees.lookup(l.opened).phase === T.Phase.failed;
   const over = l.opened === l.current && (l.current === 0n || now >= l.committees.lookup(l.current).since + l.epochSecs + 60n);
   if ((failed || over) && committeeFor(Number(l.independents), Number(l.houseActive), l.houseRetired === true)) {
-    out.push({ key: `open:${l.opened + 1n}`, what: `open epoch ${l.opened + 1n}${failed ? ` (epoch ${l.opened}'s ceremony failed)` : l.current === 0n ? '' : ` (epoch ${l.current} has served its length)`}`, circuit: 'openEpoch', keeper: true });
+    const next = (l.epochs ?? l.opened) + 1n;
+    out.push({ key: `open:${next}`, group: l.group ?? 1n, what: `open epoch ${next}${failed ? ` (epoch ${l.opened}'s ceremony failed)` : l.current === 0n ? '' : ` (epoch ${l.current} has served its length)`}`, circuit: 'openEpoch', keeper: true });
   }
 
   // ---- keeper: an operator below the minimum bond (not while a committee is being seated)

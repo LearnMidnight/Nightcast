@@ -145,7 +145,7 @@ Groups keep their own epoch schedules, so their handovers are naturally staggere
 - a group counter.
 
 **Circuits:**
-- **changed:** `register` and `linkPool` (the joining rule), `leave` and `standDown` (group counts), `openEpoch(group, …)` and `seat(group, …)`, the dealing circuits and `finish` (by group), `request` and `requestFor` (a group argument), `answer`, `finalise` and `settle` (by the request's group), `recommend` (group 1);
+- **changed:** `register` and `linkPool` (the joining rule), `leave` and `standDown` (group counts), `openEpoch(group, …)` and `seat` (by the epoch's group), the dealing circuits and `finish` (by group), `request` and `requestFor` (a group argument), `answer`, `finalise` and `settle` (by the request's group), `recommend` (group 1);
 - **new:** `split`, `finishSplit`, `rejoin`.
 
 That is 23 circuits, up from 20. Deploying already happens in parts (10 circuits per transaction), so the deploy-size limit is a fit check, not a blocker.
@@ -211,8 +211,8 @@ That is 23 circuits, up from 20. Deploying already happens in parts (10 circuits
 The contract change is built in three steps, each compiled and checked in CI (`threshold-net.yml`) before the next:
 
 - **G1, groups-ready (16 Dec):** every operator, committee and request carries a group, `groups` counts them (1), and `request(group, …)` and `requestFor(group, …)` name the group, refusing any group but 1. Nothing else changes, so a network deployed from it behaves exactly as today's.
-- **G2:** per-group rings, epochs and request counts, the joining rule, and rejoin.
-- **G3:** `split` and `finishSplit`, with the draw from Nightcast's own value.
+- **G2, state per group (16 Dec):** each group keeps its own serving, newest and previous epoch (`currentOf`, `openedOf`, `previousOf`), its own ring (links kept by `ringKey(group, place)`) and turn (`cursorOf`), its own independents count and its own open-request count (`pendingOf`). Epochs are numbered across all groups (`epochs`), and `openEpoch(group, now)` names the group. Still one group, so it behaves exactly as today's. Off chain, `ops/group-view.mjs` gives the tools group 1's view under the old names.
+- **G3:** `split` and `finishSplit` (with the draw from Nightcast's own value), the joining rule, and `rejoin`. These come together because none of them does anything until there is a second group.
 
 1. Write the in-memory checks above with each step, then the contract change.
 2. A `PNET=groups` network on Preview, and the split tests added to the test plan.
