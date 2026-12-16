@@ -212,7 +212,14 @@ The contract change is built in three steps, each compiled and checked in CI (`t
 
 - **G1, groups-ready (16 Dec):** every operator, committee and request carries a group, `groups` counts them (1), and `request(group, …)` and `requestFor(group, …)` name the group, refusing any group but 1. Nothing else changes, so a network deployed from it behaves exactly as today's.
 - **G2, state per group (16 Dec):** each group keeps its own serving, newest and previous epoch (`currentOf`, `openedOf`, `previousOf`), its own ring (links kept by `ringKey(group, place)`) and turn (`cursorOf`), its own independents count and its own open-request count (`pendingOf`). Epochs are numbered across all groups (`epochs`), and `openEpoch(group, now)` names the group. Still one group, so it behaves exactly as today's. Off chain, `ops/group-view.mjs` gives the tools group 1's view under the old names.
-- **G3:** `split` and `finishSplit` (with the draw from Nightcast's own value), the joining rule, and `rejoin`. These come together because none of them does anything until there is a second group.
+- **G3, split, joining and rejoin (16 Dec):** `split`, `finishSplit` and `rejoin` (23 circuits), and the joining rule in `register` and `linkPool`. These come together because none of them does anything until there is a second group. What was built differs from the design above in these details:
+  - **Who goes:** the members with the smallest `splitRankOf(value, place)` (the first eight bytes of SHA-256 of a fixed domain, the value and the place) form the new group, instead of a Fisher–Yates shuffle. Both pick a uniformly random half that anyone can recheck; ranks need no loop over a shuffled list in the circuit. `finishSplit` is given the cut (the rank and place of the last member to go) and checks that exactly half go, so the cut can't change who goes.
+  - **The fallback** when the split's request goes void: the 2nd, 4th, 6th … places round the ring go, so the new group is half rounded down, as in every other split.
+  - **The split's request pays no fee,** and there is **no bounty** for `split`, `finishSplit` or `rejoin`: they are keeper duties, like `openEpoch` and `seat`, which carry none either. The committee must still answer in time: a void split request costs its silent seats the miss penalty, as any void request does.
+  - **Limits in this version:** sixteen groups per contract, and sixteen in a group's ring (a full group takes nobody until it splits). Raising either is a contract change.
+  - **A group is "between epochs"** for `split` and `rejoin` when its serving epoch has served its length and nothing newer is open (or its newest failed). `split` also needs the serving committee to still take requests.
+  - **The buffer:** a group that has taken in another's members needs four whole epochs at eight or more (instead of two) before it splits; it goes back to two after that split.
+  - `recommend` still counts group 1's committees only.
 
 1. Write the in-memory checks above with each step, then the contract change.
 2. A `PNET=groups` network on Preview, and the split tests added to the test plan.

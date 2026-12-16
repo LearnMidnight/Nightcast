@@ -6,7 +6,7 @@ Nightcast v1 has one oracle. Its answers can't be chosen (the network checks a V
 
 A **committee** of *n* operators shares one key that nobody holds. Any *t* of them produce the same random value for a request, and fewer than *t* can't work it out. **Fewer than half of a committee can neither work out a value early nor stop one.** The contract seats each committee itself, runs the key ceremony, checks every share and pays the operators. It has no admin key, and nothing in it can be changed after deployment.
 
-The contract is [`network/threshold/src/threshold-net.compact`](../network/threshold/src/threshold-net.compact) (Compact 0.36.1, 20 circuits). The contract on Preprod was deployed before the last two, `requestFor` and `valueFor`, were added: see [On Preprod](#on-preprod).
+The contract is [`network/threshold/src/threshold-net.compact`](../network/threshold/src/threshold-net.compact) (Compact 0.36.1, 23 circuits). The contract on Preprod was deployed before `requestFor` and `valueFor`, and before groups ([GROUPS.md](GROUPS.md)); of the circuits it lacks, the first two `requestFor` and `valueFor`, were added: see [On Preprod](#on-preprod).
 
 ## Contents
 
@@ -254,6 +254,7 @@ A 3 of 5 ceremony is 37 calls and took about 25 minutes of calls from one wallet
 | Epochs | `openEpoch`, `seat`, `dealCommit`, `dealShare`, `finish` |
 | Requests | `request`, `answer`, `finalise`, `settle` |
 | For other contracts | `requestFor`, `valueFor`: a request, and its finished value, for another contract to call. Neither uses a witness, which a circuit called across contracts may not. Not in the Preprod deployment. |
+| Groups | `split`, `finishSplit`, `rejoin`: a group of eight or more splits in two, drawn by its own value; a group below four rejoins another ([GROUPS.md](GROUPS.md)). Not in the Preprod deployment. |
 | Successor | `recommend`: records an address that two-thirds of a committee name in two served epochs in a row. It moves nothing; operators and consumers move by their own choice. |
 
 Files:
