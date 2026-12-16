@@ -213,7 +213,7 @@ const pendingNow = () => { const p = ledger().pending; return typeof p === 'bigi
 const active = (o) => ledger().operators.lookup(o.id).active;
 /** How many answering times position i of epoch e has been counted a miss in. */
 const missedAt = (e, i) => { const k = e * 8n + BigInt(i); return ledger().missed.member(k) ? ledger().missed.lookup(k) : 0n; };
-const ask = (tag, ps = {}) => call('request', [bytes(tag), BigInt(now), { bytes: REFUND }], ps);
+const ask = (tag, ps = {}, group = 1n) => call('request', [group, bytes(tag), BigInt(now), { bytes: REFUND }], ps);
 const fin = (rid, s, ps = {}) => call('finalise', [rid, slots(s), { bytes: FINALISER }], ps);
 const finish = (e) => call('finish', [e, BigInt(now)]);
 const earnedBy = (o) => (ledger().earned.member(o.id) ? ledger().earned.lookup(o.id) : 0n);
@@ -344,6 +344,18 @@ ok(eq(shareKeyOnChain(1n, 1), G(sk1[0])), "its share key on chain is its share's
 await everySubset(e1, p1, sk1, 'draw 1');
 ok(pendingNow() === 0n, 'a request finalised with its answers in time no longer counts as open');
 
+// ---- groups (step 1): one group, and a request names it
+ok(ledger().groups === 1n && ledger().committees.lookup(e1).group === 1n, 'there is one group, group 1, and epoch 1 is its committee');
+ok([...ledger().operators].every(([, o]) => o.group === 1n), 'every operator belongs to group 1');
+await fails(ask('group 0', {}, 0n), /no such group/, 'a request must name a group: group 0 is refused');
+await fails(ask('group 2', {}, 2n), /no such group/, 'and so is a group that does not exist');
+{
+  const before = snapshot();
+  const rg = await ask('named group 1');
+  ok(ledger().requests.lookup(rg).group === 1n && ledger().requests.lookup(rg).epoch === 1n, 'a request records the group it named, and that group\'s serving committee answers it');
+  restore(before);
+}
+
 // ---- another contract asks for a value and reads it back (requestFor, valueFor), on a copy of the state
 {
   if (!existsSync(join(CONSUMER, 'contract', 'index.js'))) throw new Error(`no compiled consumer in ${CONSUMER}: run-net.sh compiles it`);
@@ -410,7 +422,7 @@ ok(pendingNow() === 0n, 'a request finalised with its answers in time no longer 
   await fails(gameAsk(1, 'seed 1'), /asked already/, 'the game lets a draw ask once');
   await fails(gameAsk(2, 'seed 2', { bucket: bucketNow() + 1n }), /answering time the deadline falls in/, 'a calling contract must give the answering time the deadline falls in');
   await fails(gameAsk(2, 'seed 2', { at: now + Number(SLACK) + 5, bucket: (BigInt(now) + SLACK + 5n + ANSWER) / ANSWER }), /isn't the time now/, 'and the time now');
-  await fails(call('requestFor', [tag, BigInt(now), bucketNow(), { bytes: REFUND }]), /for a calling contract/, 'a wallet is refused requestFor: it uses request');
+  await fails(call('requestFor', [1n, tag, BigInt(now), bucketNow(), { bytes: REFUND }]), /for a calling contract/, 'a wallet is refused requestFor: it uses request');
   ok(balance === held + FEE && gBalance === 2n * FEE && ledger().nextRequest === number + 1n, 'nothing moved in the refused calls');
   await fails(viaGame('take', [1n]), /no value yet/, "a contract can't read a value that isn't there");
   await fails(call('valueFor', [bytes('no such request')]), /unknown request/, 'nor one for a request that was never made');

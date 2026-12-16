@@ -14,9 +14,10 @@ pragma language_version >= 0.28;
 
 import CompactStandardLibrary;
 
-// The two circuits the threshold contract is to offer other contracts.
+// The two circuits the threshold contract offers other contracts. A request names its group:
+// this game asks group 1 (the only group until splitting is built).
 contract Nightcast {
-  circuit requestFor(tag: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32>;
+  circuit requestFor(group: Uint<8>, tag: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32>;
   circuit valueFor(id: Bytes<32>): Bytes<32>;
 }
 
@@ -74,7 +75,7 @@ export circuit ask(n: Uint<32>, seed: Bytes<32>, now: Uint<64>, bucket: Uint<64>
   const d = disclose(n);
   const s = disclose(seed);
   assert(!asked.member(d), "that draw has asked already");
-  const id = nightcast.requestFor(drawAlpha(kernel.self(), d, s), disclose(now), disclose(bucket), disclose(refundTo));
+  const id = nightcast.requestFor(1, drawAlpha(kernel.self(), d, s), disclose(now), disclose(bucket), disclose(refundTo));
   sendUnshielded(nativeToken(), requestFee, left<ContractAddress, UserAddress>(nightcastAddress));
   asked.insert(d, id);
   seeds.insert(d, s);
@@ -87,7 +88,7 @@ export circuit askPaidBySender(n: Uint<32>, seed: Bytes<32>, now: Uint<64>, buck
   const d = disclose(n);
   const s = disclose(seed);
   assert(!asked.member(d), "that draw has asked already");
-  const id = nightcast.requestFor(drawAlpha(kernel.self(), d, s), disclose(now), disclose(bucket), disclose(refundTo));
+  const id = nightcast.requestFor(1, drawAlpha(kernel.self(), d, s), disclose(now), disclose(bucket), disclose(refundTo));
   asked.insert(d, id);
   seeds.insert(d, s);
   return id;

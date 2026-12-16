@@ -56,7 +56,7 @@ sequenceDiagram
     Note over C: fee shared by every seat<br/>that answered in time
 ```
 
-1. **Request.** A consumer calls `request(tag, now, refundTo)` and pays the fee. The id comes from the contract's own counter, so a requester can't try ids until it likes one. The contract maps the id to a curve point *H* once and stores it.
+1. **Request.** A consumer calls `request(group, tag, now, refundTo)` and pays the fee. `group` names the group whose committee answers; until groups split there is one, group 1, and any other number is refused ([GROUPS.md](GROUPS.md)). Contracts built before 16 Dec 2026 have no `group` argument. The id comes from the contract's own counter, so a requester can't try ids until it likes one. The contract maps the id to a curve point *H* once and stores it.
 2. **Answer.** Each member *i* posts Γᵢ = skᵢ·H. The circuit proves the share was made with the same secret as that member's share key on chain, so a wrong or copied share is refused. Answers don't wait for each other.
 3. **Finalise.** Once *t* answers are in, anyone calls `finalise` with any *t* positions. The contract combines them with Lagrange coefficients and hashes the result into the value: `SHA-256("nightcast:threshold:v1" ‖ Γ*)`. Whoever sends it earns a bounty from the fee.
 4. **Settle.** After the deadline anyone calls `settle`. If at least *t* members answered in time, they share the fee. Otherwise the request is void: the fee goes back, and the members that missed lose a slice of bond.
@@ -194,7 +194,8 @@ It is the first piece of choosing groups by bond and track record ([DESIGN-PRINC
 ## Rules for consumers
 
 - **Commit before you ask.** A value is public as soon as *t* answers are on chain, before anyone finalises. Ticket sales, bets and anything else the value decides must close before the request is made.
-- **A contract can ask for itself.** `requestFor` is `request` for another contract to call inside a transaction of its own: a game asks as it closes a draw, and reads the finished value with `valueFor` in a later call. The requester recorded is the calling contract, so nobody else can make its request ids, and a wallet is refused (a wallet uses `request`). The fee is taken in that call; if the request goes void, it goes back to the wallet address the caller named.
+- **Name the group.** Every request names its group, and the request records it, so anyone can see which group an app trusted. Today that is always group 1.
+- **A contract can ask for itself.** `requestFor(group, tag, now, bucket, refundTo)` is `request` for another contract to call inside a transaction of its own: a game asks as it closes a draw, and reads the finished value with `valueFor` in a later call. The requester recorded is the calling contract, so nobody else can make its request ids, and a wallet is refused (a wallet uses `request`). The fee is taken in that call; if the request goes void, it goes back to the wallet address the caller named.
 - **Never ask twice for the same draw.** A void request keeps its value and can be finalised later. A second request would be a second roll, which is exactly what a silent operator would want.
 
 ## Threat model

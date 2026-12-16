@@ -6,7 +6,7 @@
 // witnesses, and a circuit called across contracts may not call any), and nothing in it hands a
 // finished value to a contract. So it is to get two circuits without witnesses:
 //
-//   requestFor(tag, now, bucket, refundTo): Bytes<32>   `request`, for a caller the chain names
+//   requestFor(group, tag, now, bucket, refundTo): Bytes<32>   `request`, for a caller the chain names (group 1)
 //   valueFor(id): Bytes<32>                             a finished request's value
 //
 // This contract is those two, with everything `request` does that could matter to the chain's
@@ -129,7 +129,8 @@ circuit timeNow(at: Uint<64>): Uint<64> {
 // `request` for a caller the chain names: no witness. The requester is whoever called (a
 // contract by its address, a wallet by its), and the answering time the deadline falls in is
 // given by the caller and checked, where `request` asks a witness for it.
-export circuit requestFor(tag: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
+export circuit requestFor(group: Uint<8>, tag: Bytes<32>, now: Uint<64>, bucket: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  assert(disclose(group) == 1, "no such group");
   const at = timeNow(disclose(now));
   assert(blockTimeLt((since + 4 * epochSecs) as Uint<64>), "the serving committee has overstayed: a new epoch must open first");
   assert(pending.lessThan(maxPending), "too many requests are waiting to be settled");

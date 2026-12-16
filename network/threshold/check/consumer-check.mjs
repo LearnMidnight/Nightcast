@@ -141,7 +141,7 @@ try {
   ok(hex((await run('network', 'valueFor', [id1])).result) === hex(value1), 'anyone can read a finished value too');
 
   // A wallet calling requestFor directly: its own id space.
-  const direct = await run('network', 'requestFor', [tag1, BigInt(now), bucketAt(now), refundTo], { funding: FEE });
+  const direct = await run('network', 'requestFor', [1n, tag1, BigInt(now), bucketAt(now), refundTo], { funding: FEE });
   const kind = oL().lastCallerKind;
   console.log(`    (in memory, a direct call's caller is reported as kind ${kind}: ${kind === 0n ? 'nobody' : kind === 2n ? 'a wallet' : 'a contract'}; the chain's answer is the Preprod probe's to give)`);
   ok(kind !== 1n && hex(direct.result) !== hex(O.pureCircuits.requestIdOf(oBytes, 1n, O.pureCircuits.requesterOf(1n, gBytes.bytes), tag1)), 'a direct call with the game\'s own tag gets an id the game\'s requests can\'t have');
