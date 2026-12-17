@@ -227,6 +227,8 @@ if (mode === 'status') {
         const pid = poolIdOf(pub);
         const l = await read();
         if (!l.listed.member(pid)) throw new Error(`${b} isn't on the loaded pool list (load-pools first)`);
+        // Run again after a stall: nothing to do if the link is on chain already.
+        if (l.poolOf.member(k.id) && hex(l.poolOf.lookup(k.id)) === hex(pid)) { say(`${a} is already linked behind ${b}`); continue; }
         const count = l.poolLinks.member(pid) ? l.poolLinks.lookup(pid) : 0n;
         const place = l.listed.lookup(pid);
         const prior = priorOf(l, place);

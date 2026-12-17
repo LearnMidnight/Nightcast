@@ -52,7 +52,7 @@ const l = {
 const rec = trackRecord(l, keys, 5000);
 const byId = (b) => rec.operators.find((o) => o.id === hx(b));
 
-assert.deepEqual(rec.requests, { made: 3, fulfilled: 2, voided: 0 });
+assert.deepEqual({ made: rec.requests.made, fulfilled: rec.requests.fulfilled, voided: rec.requests.voided }, { made: 3, fulfilled: 2, voided: 0 });
 assert.equal(rec.serving, 2);
 assert.equal(rec.forfeitedSlots, 2);
 assert.deepEqual(rec.epochs.map((e) => `${e.epoch}:${e.t}/${e.n}:${e.phase}`), ['1:1/1:serving', '2:3/4:serving', '3:3/4:dealing']);
@@ -88,6 +88,32 @@ assert.deepEqual(rec.operators.map((o) => o.id.slice(0, 2)), ['03', '04', '01', 
 const text = recordText(rec);
 assert.match(text, /3 requests \(2 with a value, 0 void\)/);
 assert.match(text, /pool place 3/);
-assert.equal(text.split('\n').filter((x) => /^\s+[123]  /.test(x)).length, 3);
+assert.equal(text.split('\n').filter((x) => /^\s+[123]  \d of \d/.test(x)).length, 3);
+// Each request is listed with its epoch, its state and how many seats answered.
+assert.deepEqual(rec.requests.list.map((q) => `${q.number}:${q.epoch}:${q.state}:${q.answers}/${q.seats}`), ['0:1:value:1/1', '1:2:value:3/4', '2:2:open:1/4']);
+assert.match(text, /epoch 2 serving/);
+assert.match(text, /\n +2 +2 +open +1 of 4/);
+assert.equal(rec.groups, null);
 console.log(text);
+
+// ---- with groups: the same ledger, as a contract with two groups would hold it
+const gmap = (f) => map([[1n, f(1n)], [2n, f(2n)]]);
+const lg = {
+  ...l,
+  currentOf: gmap((x) => (x === 1n ? 2n : 3n)), openedOf: gmap((x) => (x === 1n ? 2n : 3n)), previousOf: gmap(() => 0n), cursorOf: gmap(() => 0n),
+  independentsOf: gmap((x) => (x === 1n ? 1n : 1n)), pendingOf: gmap(() => counter(0)), ringNext: map(), ringPrev: map(),
+  groups: 2n, liveGroups: 2n, closed: map(), splitting: map(), epochs: 3n,
+  operators: map([[A, { ...op(true, true), group: 1n }], [B, { ...op(true, true), group: 1n }], [C, { ...op(false, true), group: 1n }], [D, { ...op(false, false, 5000n), group: 2n }]]),
+  committees: map([...l.committees].map(([e, c]) => [e, { ...c, group: e === 3n ? 2n : 1n }])),
+  requests: map([...l.requests].map(([k, q]) => [k, { ...q, group: 1n }])),
+};
+const rg = trackRecord(lg, keys, 5000);
+assert.deepEqual(rg.groups, [{ group: 1, serving: 2, opened: 2, independents: 1, splitting: false }, { group: 2, serving: 3, opened: 3, independents: 1, splitting: false }]);
+assert.deepEqual(rg.epochs.map((e) => e.group), [1, 1, 2]);
+assert.equal(rg.operators.find((o) => o.id === hx(D)).group, 2);
+const tg = recordText(rg);
+assert.match(tg, /group 1: epoch 2 serving, 1 in its ring; group 2: epoch 3 serving, 1 in its ring/);
+assert.match(tg, /operator {7}kind {10}group  status/);
+assert.match(tg, /request  group  epoch  state/);
+console.log('\n' + tg);
 console.log('\nall track-record checks passed');
