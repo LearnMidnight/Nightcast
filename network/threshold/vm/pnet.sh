@@ -53,7 +53,8 @@
 #                                        start it: the first epoch is 1 of 1
 #   PNET=replay bash pnet.sh join <op-N> <pool-N>   an independent joins: registered and linked to its
 #                                        pool (from the Preview wallet), given a wallet (TNIGHT each,
-#                                        150 by default) and started; it counts from the next epoch
+#                                        150 by default) and started; it counts from the next epoch.
+#                                        If it stops partway, run the same line again: finished steps are skipped
 #   Then status, team-log, team-status, team-stop and team-start as usual, with PNET=replay (its
 #   members: house-1 and every independent that joined, kept in $DATA/members).
 #   PNET=retire bash pnet.sh compile     before init and deploy: compile this checkout's contract source
@@ -223,10 +224,16 @@ case "${1:-}" in
     m="${2:-}"; pool="${3:-}"
     [[ "$m" =~ ^op-[0-9]+$ && "$pool" =~ ^pool-[0-9]+$ ]] || { echo "usage: PNET=$PNET bash $0 join op-N pool-N [tNIGHT]" >&2; exit 2; }
     [ -f "$DATA/$m.secret" ] || { echo "no key for $m in $DATA" >&2; exit 1; }
-    grep -qx "$m" "$DATA/members" 2>/dev/null && { echo "$m has joined already" >&2; exit 1; }
+    # Every step can be run again: register and link do nothing when the chain shows them done, the wallet is funded
+    # once, and a running operator isn't started twice. So a join that stopped halfway (a stall after the link, on
+    # 17 Dec 2026) is finished by running the same line again, and a stalled register-and-link is tried once more here.
     # TEAM_OK: the members already running act for their own seats, never for this new one.
-    TEAM_OK=1 bash "$0" do "register:$m" "link:$m:$pool"
-    echo "$m" >> "$DATA/members"
+    TEAM_OK=1 bash "$0" do "register:$m" "link:$m:$pool" || {
+      say "register and link stopped: trying once more (what the chain already shows is skipped)"
+      sleep 20
+      TEAM_OK=1 bash "$0" do "register:$m" "link:$m:$pool"
+    }
+    grep -qx "$m" "$DATA/members" 2>/dev/null || echo "$m" >> "$DATA/members"
     TEAM_OK=1 MEMBERS="$m" bash "$0" team-setup "${4:-150}"
     MEMBERS="$m" bash "$0" team-start
     say "$m joined behind $pool: it counts from the next epoch the network opens (bash $0 status)"
