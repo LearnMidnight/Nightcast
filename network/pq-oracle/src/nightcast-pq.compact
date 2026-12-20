@@ -1,0 +1,406 @@
+// Nightcast PQ, the deployable contract: a hash-based single-oracle VRF for Midnight, on ledger 9.
+//
+// This is pq/src/nightcast-pq.compact (the research prototype, Compact 0.31.1, ledger 8), brought to
+// Compact 0.36.1 so it can be deployed on today's networks. The construction, the circuits and the
+// ledger are the prototype's, unchanged:
+//
+//     key    = SHA-256("ncpq:key:v0" || sk)              (16-byte domain, 32-byte secret)
+//     output = SHA-256("ncpq:out:v0" || sk || alpha)     (alpha is the request id)
+//
+// `sk` is 32 uniformly random bytes held by the oracle. `fulfil` recomputes both hashes inside the
+// circuit with `sk` as a private witness, so the transaction's proof shows that the output came from
+// the secret behind the request's key, and `sk` is never revealed. pq/src/vrf.ts is the same
+// construction in plain TypeScript, and pq/test-vectors.json its fixed vectors; check/check.mjs holds
+// this contract to both.
+//
+// Why this is a VRF, and what it does NOT give today (quantum security: the proof that carries it is
+// still a Midnight proof on BLS12-381), are in the prototype's header and docs/PQ.md. "Quantum-ready",
+// not "quantum-safe".
+//
+// Fees, bonds, key rotation and the operator are Nightcast v1's (contract/src/nightcast.compact). The
+// deployment sets where fees go when the oracle accepts its key (acceptOracleKey's payout): for
+// LunaSpin, the oracle's own wallet, so the fees come back round.
+//
+// Compact 0.36.1.
+
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+// ---------------------------------------------------------------- types
+
+export enum Status { pending, fulfilled, expired }
+
+export struct Request {
+  status: Status;
+  // Commitment of whoever made the request (see requesterCommitmentOf).
+  requester: Bytes<32>;
+  // Requester-chosen label, e.g. a hash of "midnight-lotto|m6|1001".
+  tag: Bytes<32>;
+  // Oracle key (hash commitment) the request is bound to (a key rotation never affects it).
+  oracleKey: Bytes<32>;
+  // Seconds since the epoch; fulfil must land before this, expire after.
+  deadline: Uint<64>;
+  // The random value; all zeros until fulfilled.
+  output: Bytes<32>;
+  // Paid by the requester: to `payout` when answered, back to `refundTo` if it expires.
+  fee: Uint<128>;
+  // Set aside from the oracle's bond: back to the bond when answered, to `refundTo` if it expires.
+  collateral: Uint<128>;
+  // Where the fee and collateral go if the request expires (given by the requester).
+  refundTo: UserAddress;
+  // Where the oracle that held `oracleKey` was paid when the request was made.
+  payout: UserAddress;
+  // Which acceptance of an oracle key the request was made under (oracleTerm).
+  term: Uint<64>;
+}
+
+struct AlphaPreimage {
+  domain: Bytes<32>;
+  deployment: ContractAddress;
+  requester: Bytes<32>;
+  tag: Bytes<32>;
+  seed: Bytes<32>;
+}
+
+struct KeyPreimage {
+  domain: Bytes<16>;
+  secret: Bytes<32>;
+}
+
+struct OutputPreimage {
+  domain: Bytes<16>;
+  secret: Bytes<32>;
+  alpha: Bytes<32>;
+}
+
+struct WordPreimage {
+  domain: Bytes<32>;
+  output: Bytes<32>;
+  index: Uint<32>;
+}
+
+// --------------------------------------------------------------- ledger
+
+// Requests by id. The id is also the VRF input (`alpha`), used as it is: no curve point.
+export ledger requests: Map<Bytes<32>, Request>;
+// Total requests ever made (increment-only, so concurrent requests don't clash).
+export ledger requestCount: Counter;
+// Key bound to new requests, once the oracle has proved it holds it.
+export ledger oracleKey: Bytes<32>;
+export ledger oracleKeyReady: Boolean;
+// A key the operator has proposed, the earliest time it may be accepted
+// (block time at the proposal plus oracleKeyDelay), and whether the current
+// oracle agreed to it (which lifts the wait). The first key has no wait.
+export ledger proposedOracleKey: Maybe<Bytes<32>>;
+export ledger oracleKeyChangeAt: Uint<64>;
+export ledger oracleKeyApproved: Boolean;
+// The wait before a replacement key can take effect: the longest request
+// window, so every request open at the proposal is answered or expired
+// first, and the change is visible on chain for at least that long.
+export sealed ledger oracleKeyDelay: Uint<64>;
+// SHA-256 commitment to the operator's secret; authorises admin circuits.
+export ledger operator: Bytes<32>;
+export ledger proposedOperator: Maybe<Bytes<32>>;
+// Allowed distance between "now" and a request's deadline, in seconds.
+export sealed ledger minWindow: Uint<64>;
+export sealed ledger maxWindow: Uint<64>;
+// What each request pays (to the oracle that answers it), in NIGHT atoms.
+export sealed ledger requestFee: Uint<128>;
+// How much of the oracle's bond each request sets aside (one slot), in NIGHT atoms.
+export sealed ledger collateralPerRequest: Uint<128>;
+// The current oracle's free bond, in slots of collateralPerRequest.
+export ledger bondSlots: Counter;
+// Where the current oracle is paid (fees, and its bond when it withdraws or hands over).
+export ledger oraclePayout: UserAddress;
+// Counts acceptances of an oracle key; a request answered in the same term gives its slot back.
+export ledger oracleTerm: Uint<64>;
+
+// -------------------------------------------------------------- witnesses
+
+// The oracle's secret: 32 uniformly random bytes.
+witness oracleSecretKey(): Bytes<32>;
+// The operator's secret; hashed and compared with `operator`.
+witness operatorSecret(): Bytes<32>;
+// A requester's secret; its commitment goes into the request id.
+witness requesterSecret(): Bytes<32>;
+
+// ----------------------------------------------------------- constructor
+
+// The oracle key starts as a proposal: no requests are accepted until the
+// oracle calls `acceptOracleKey`, proving it holds the matching secret.
+constructor(key: Bytes<32>, operatorCommitment: Bytes<32>, minSecs: Uint<64>, maxSecs: Uint<64>, fee: Uint<128>, collateral: Uint<128>) {
+  assert(minSecs >= 60, "minWindow must be at least 60 seconds");
+  assert(minSecs < maxSecs, "minWindow must be below maxWindow");
+  assert(maxSecs <= 2592000, "maxWindow must be at most 30 days");
+  proposedOracleKey = some<Bytes<32>>(disclose(key));
+  oracleKeyChangeAt = 0;
+  oracleKeyApproved = false;
+  oracleKeyDelay = disclose(maxSecs);
+  operator = disclose(operatorCommitment);
+  minWindow = disclose(minSecs);
+  maxWindow = disclose(maxSecs);
+  requestFee = disclose(fee);
+  collateralPerRequest = disclose(collateral);
+  oracleTerm = 0;
+}
+
+// ------------------------------------------------------- pure functions
+// Exported so off-chain code (oracle, consumers, verifiers) computes exactly
+// what the circuits compute, with the same encodings.
+
+// Request id and VRF input.
+export pure circuit requestId(deployment: ContractAddress, requester: Bytes<32>, tag: Bytes<32>, seed: Bytes<32>): Bytes<32> {
+  return persistentHash<AlphaPreimage>(AlphaPreimage {
+    domain: pad(32, "nightcast:alpha:v0"),
+    deployment: deployment,
+    requester: requester,
+    tag: tag,
+    seed: seed
+  });
+}
+
+// The oracle's public key: a SHA-256 commitment to its secret (one block).
+export pure circuit publicKey(sk: Bytes<32>): Bytes<32> {
+  return persistentHash<KeyPreimage>(KeyPreimage {
+    domain: pad(16, "ncpq:key:v0"),
+    secret: sk
+  });
+}
+
+// The VRF: SHA-256 keyed by the oracle's secret, over the request id (two blocks).
+export pure circuit evaluate(sk: Bytes<32>, alpha: Bytes<32>): Bytes<32> {
+  return persistentHash<OutputPreimage>(OutputPreimage {
+    domain: pad(16, "ncpq:out:v0"),
+    secret: sk,
+    alpha: alpha
+  });
+}
+
+// Expands one output into as many independent 32-byte words as needed.
+export pure circuit randomWord(output: Bytes<32>, index: Uint<32>): Bytes<32> {
+  return persistentHash<WordPreimage>(WordPreimage {
+    domain: pad(32, "nightcast:word:v0"),
+    output: output,
+    index: index
+  });
+}
+
+// Commitment stored in `operator` for a given operator secret.
+export pure circuit operatorCommitmentOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast:operator:v0"), secret]);
+}
+
+// Commitment that identifies a requester.
+export pure circuit requesterCommitmentOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast:requester:v0"), secret]);
+}
+
+// NIGHT atoms in `n` slots of collateral (fails rather than wrapping).
+circuit slotsValue(n: Uint<64>): Uint<128> {
+  return ((n as Field) * (collateralPerRequest as Field)) as Uint<128>;
+}
+
+pure circuit toUser(a: UserAddress): Either<ContractAddress, UserAddress> {
+  return right<ContractAddress, UserAddress>(a);
+}
+
+
+// --------------------------------------------------------------- requests
+
+// Ask for randomness. The id depends on the caller's requester secret, so
+// nobody else can claim or burn your ids or make requests under your
+// commitment. `seed` must be fresh for this (requester, tag). The deadline
+// must leave the oracle more than `minWindow` and at most `maxWindow` seconds.
+// The caller pays `requestFee`; one slot of the oracle's bond is set aside for
+// this request. If it expires, both go to `refundTo` (public, like the payer).
+// Returns the request id.
+export circuit request(tag: Bytes<32>, seed: Bytes<32>, deadline: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  assert(oracleKeyReady, "no active oracle key");
+  const d = disclose(deadline);
+  assert(d >= maxWindow, "deadline is out of range");
+  assert(blockTimeLt(d - minWindow), "deadline is too soon");
+  assert(blockTimeGte(d - maxWindow), "deadline is too far away");
+
+  const requester = disclose(requesterCommitmentOf(requesterSecret()));
+  const id = disclose(requestId(kernel.self(), requester, tag, seed));
+  assert(!requests.member(id), "request already exists");
+  if (collateralPerRequest > 0) {
+    assert(!bondSlots.lessThan(1), "the oracle's bond is too small for another request");
+    bondSlots.decrement(1);
+  }
+  if (requestFee > 0) {
+    receiveUnshielded(nativeToken(), requestFee);
+  }
+  requests.insert(id, Request {
+    status: Status.pending,
+    requester: requester,
+    tag: disclose(tag),
+    oracleKey: oracleKey,
+    deadline: d,
+    output: default<Bytes<32>>,
+    fee: requestFee,
+    collateral: collateralPerRequest,
+    refundTo: disclose(refundTo),
+    payout: oraclePayout,
+    term: oracleTerm
+  });
+  requestCount.increment(1);
+  return id;
+}
+
+// Answer a pending request. Only the holder of the request's oracle key can
+// produce a proof that passes, and the output is fixed by that key and the
+// request id, so the oracle has no choice over its value. The fee goes to
+// the payout the oracle had when the request was made; the collateral back to
+// the bond (or, if the oracle key has been accepted again since, to that
+// payout too).
+export circuit fulfil(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(r.status == Status.pending, "request is not pending");
+  assert(blockTimeLt(r.deadline), "request has expired");
+
+  const sk = oracleSecretKey();
+  assert(disclose(publicKey(sk) == r.oracleKey), "not the oracle for this request");
+
+  const out = disclose(evaluate(sk, rid));
+  requests.insert(rid, Request { ...r, status: Status.fulfilled, output: out });
+  if (r.fee > 0) {
+    sendUnshielded(nativeToken(), r.fee, toUser(r.payout));
+  }
+  if (r.collateral > 0) {
+    if (r.term == oracleTerm) {
+      bondSlots.increment(1);
+    } else {
+      sendUnshielded(nativeToken(), r.collateral, toUser(r.payout));
+    }
+  }
+  return out;
+}
+
+// Mark a request the oracle failed to answer in time. Anyone may call this.
+// The fee and the collateral go to the request's refund address.
+export circuit expire(id: Bytes<32>): [] {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(r.status == Status.pending, "request is not pending");
+  assert(blockTimeGte(r.deadline), "deadline has not passed");
+  requests.insert(rid, Request { ...r, status: Status.expired });
+  const owed = (r.fee + r.collateral) as Uint<128>;
+  if (owed > 0) {
+    sendUnshielded(nativeToken(), owed, toUser(r.refundTo));
+  }
+}
+
+// ------------------------------------------------------------------ keys
+
+// The oracle activates a proposed key by proving it holds the secret (proof
+// of possession). This rules out keys nobody can use (a commitment with no
+// known secret). Pending requests keep the key they were made with.
+// The first key is accepted at once; a replacement waits oracleKeyDelay
+// from its proposal unless the current oracle approved it. (The proof of
+// possession alone can't tell the oracle from an operator who made the key
+// itself, which is what the wait is for.)
+// The accepting oracle names its payout address. A replacement doesn't take
+// over the old oracle's bond: its free slots go back to the old payout.
+export circuit acceptOracleKey(payout: UserAddress): [] {
+  assert(proposedOracleKey.is_some, "no key proposed");
+  const key = proposedOracleKey.value;
+  if (oracleKeyReady && !oracleKeyApproved) {
+    assert(blockTimeGte(oracleKeyChangeAt), "the new oracle key is still waiting");
+  }
+  const sk = oracleSecretKey();
+  assert(disclose(publicKey(sk) == key), "secret does not match the proposed key");
+  if (oracleKeyReady) {
+    const free = slotsValue(bondSlots.read());
+    if (free > 0) {
+      sendUnshielded(nativeToken(), free, toUser(oraclePayout));
+    }
+  }
+  bondSlots.resetToDefault();
+  oracleTerm = (oracleTerm + 1) as Uint<64>;
+  oraclePayout = disclose(payout);
+  oracleKey = key;
+  oracleKeyReady = true;
+  proposedOracleKey = none<Bytes<32>>();
+  oracleKeyApproved = false;
+}
+
+// The current oracle agrees to the proposed key (a planned hand-over), so it
+// can be accepted without the wait.
+export circuit approveOracleKey(key: Bytes<32>): [] {
+  assert(oracleKeyReady, "no current oracle key");
+  assert(proposedOracleKey.is_some, "no key proposed");
+  // The approval is for this key only: a different proposal made in the
+  // meantime isn't approved by it.
+  assert(disclose(key) == proposedOracleKey.value, "that key is not the one proposed");
+  const sk = oracleSecretKey();
+  assert(disclose(publicKey(sk) == oracleKey), "not the current oracle");
+  oracleKeyApproved = true;
+}
+
+// ------------------------------------------------------------------ bond
+
+// Add `slots` slots (slots * collateralPerRequest NIGHT atoms) to the current
+// oracle's bond. Anyone may; it's the oracle's from then on.
+export circuit depositBond(slots: Uint<16>): [] {
+  assert(oracleKeyReady, "no current oracle key");
+  assert(collateralPerRequest > 0, "this deployment takes no bond");
+  const n = disclose(slots);
+  assert(n > 0, "nothing to deposit");
+  receiveUnshielded(nativeToken(), slotsValue(n));
+  bondSlots.increment(n);
+}
+
+// The current oracle takes `slots` free slots back, to its payout. Collateral
+// that pending requests hold isn't free, so it can't be taken.
+export circuit withdrawBond(slots: Uint<16>): [] {
+  assert(oracleKeyReady, "no current oracle key");
+  const sk = oracleSecretKey();
+  assert(disclose(publicKey(sk) == oracleKey), "not the current oracle");
+  const n = disclose(slots);
+  assert(n > 0, "nothing to withdraw");
+  assert(!bondSlots.lessThan(n), "not that many free slots");
+  bondSlots.decrement(n);
+  sendUnshielded(nativeToken(), slotsValue(n), toUser(oraclePayout));
+}
+
+// ------------------------------------------------------------------ admin
+
+circuit assertOperator(): [] {
+  assert(disclose(operatorCommitmentOf(operatorSecret()) == operator), "not the operator");
+}
+
+// Propose a new oracle key; the current key stays active until it's accepted,
+// which can happen from `now` + 10 minutes + oracleKeyDelay (or sooner with the current
+// oracle's approval). `now` is the caller's clock, within 10 minutes of block
+// time. Proposing again restarts the wait, so the operator can't shorten it.
+export circuit proposeOracleKey(key: Bytes<32>, now: Uint<64>): [] {
+  assertOperator();
+  const t = disclose(now);
+  assert(t > 600, "bad time");
+  assert(t < 18446744073709550000, "bad time");
+  assert(blockTimeGte(t - 600) && blockTimeLt((t + 600) as Uint<64>), "clock is more than 10 minutes off");
+  proposedOracleKey = some<Bytes<32>>(disclose(key));
+  // `t` may be up to 10 minutes behind the block, so count the wait from the
+  // latest block time it could stand for.
+  oracleKeyChangeAt = (t + 600 + oracleKeyDelay) as Uint<64>;
+  oracleKeyApproved = false;
+}
+
+// Propose a new operator; the change takes effect when they accept.
+export circuit proposeOperator(commitment: Bytes<32>): [] {
+  assertOperator();
+  proposedOperator = some<Bytes<32>>(disclose(commitment));
+}
+
+export circuit acceptOperator(): [] {
+  assert(proposedOperator.is_some, "no operator proposed");
+  const next = proposedOperator.value;
+  assert(disclose(operatorCommitmentOf(operatorSecret()) == next), "not the proposed operator");
+  operator = next;
+  proposedOperator = none<Bytes<32>>();
+}

@@ -1,0 +1,68 @@
+name: Nightcast PQ oracle
+
+# Nightcast PQ, the deployable single-oracle contract (network/pq-oracle): compiles it with proving
+# keys under Compact 0.36.1 (ledger 9), prints the key sizes, and runs its in-memory check.
+# Runs only when its files or this workflow change, and never deploys anything.
+
+on:
+  pull_request:
+    paths:
+      - 'network/pq-oracle/**'
+      - 'pq/test-vectors.json'
+      - '.github/workflows/pq-oracle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  COMPACT_TOOLCHAIN: 0.36.1
+
+jobs:
+  pq-oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+
+      - name: Install Compact toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf https://github.com/midnightntwrk/compact/releases/latest/download/compact-installer.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Select compiler ${{ env.COMPACT_TOOLCHAIN }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for try in 1 2 3; do
+            compact update "$COMPACT_TOOLCHAIN" && break
+            [ "$try" = 3 ] && exit 1
+            echo "::warning::compact update failed (try $try of 3): trying again in a minute"
+            sleep 60
+          done
+          compact compile --version
+
+      - name: Install dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          (cd network && npm install --no-audit --no-fund)
+
+      # Under `script` (a pseudo-terminal): compact prints each circuit's k and rows only on a terminal.
+      - name: Compile with proving keys, and run the check
+        run: |
+          set -o pipefail
+          script -qec "COMPACTC='compact compile' bash network/pq-oracle/check/run.sh" /dev/null | tee pq.log
+
+      - name: Circuit sizes
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Nightcast PQ oracle (Compact $COMPACT_TOOLCHAIN)"
+            echo '```'
+            sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/\r/\n/g' pq.log | grep -oE 'circuit "[^"]+" \(k=[0-9]+, rows=[0-9]+\)|[0-9]+ checks passed|FAILED.*|after [0-9]+ checks.*' | sort -u || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
