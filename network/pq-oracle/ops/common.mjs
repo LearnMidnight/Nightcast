@@ -81,7 +81,12 @@ export const walletSeedFrom = (file) => {
   if (w.role !== 'wallet' || !w.seed) throw new Error(`${file} is not a wallet file from \`./nightcast wallet new\``);
   return w.seed;
 };
-export const recordFile = (network) => process.env.NIGHTCAST_PQ_RECORD ?? join(ROOT, 'deployments', `${network}.json`);
+/** No default network: a script that lost its network must stop, not quietly use another one (21 Dec 2026). */
+export const checkNetwork = (network) => {
+  if (!['preview', 'preprod', 'local'].includes(network)) throw new Error(`--network is required: preview, preprod or local (got ${JSON.stringify(network ?? '')})`);
+  return network;
+};
+export const recordFile = (network) => process.env.NIGHTCAST_PQ_RECORD ?? join(ROOT, 'deployments', `${checkNetwork(network)}.json`);
 export const readRecord = (network) => {
   const f = recordFile(network);
   if (!existsSync(f)) throw new Error(`no deployment record at ${f}: deploy first (network/pq-oracle/ops/deploy.mjs deploy)`);
@@ -95,7 +100,8 @@ export const readRecord = (network) => {
  * state (null if the indexer doesn't show it), and `handle(id, privateState)` a contract handle whose
  * `callTx` sends transactions. The wallet is stopped afterwards.
  */
-export const withChain = async ({ network = 'preview', proofServerPort, walletFile, address, onWallet }, f) => {
+export const withChain = async ({ network, proofServerPort, walletFile, address, onWallet }, f) => {
+  checkNetwork(network);
   const session = await connect(network, { proofServerPort, projectId: blockfrostProjectId(network), waitForBlockfrost: true });
   try {
     const wallet = await openWallet(session, { seed: walletSeedFrom(walletFile), onWallet });

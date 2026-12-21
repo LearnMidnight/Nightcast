@@ -10,7 +10,7 @@
  * every 10 minutes).
  *
  *   node network/pq-oracle/ops/oracle.mjs --wallet <oracle wallet> --keys <dir>
- *     [--network preview] [--proof-server-port 6305] [--every 5] [--busy 1] [--margin 20]
+ *     --network preview|preprod (required) [--proof-server-port 6305] [--every 5] [--busy 1] [--margin 20]
  *     [--bond-target <slots>] [--status-file <file>] [--no-expire]
  *
  * --every: seconds between looks when nothing is waiting; --busy: while a request is waiting.
@@ -26,7 +26,7 @@ import { P, errorText, hex, jsonText, keyOf, readRecord, say, secretFrom, sleep,
 
 const { values } = parseArgs({
   options: {
-    wallet: { type: 'string' }, keys: { type: 'string' }, network: { type: 'string', default: 'preview' }, 'proof-server-port': { type: 'string', default: '6305' },
+    wallet: { type: 'string' }, keys: { type: 'string' }, network: { type: 'string' }, 'proof-server-port': { type: 'string', default: '6305' },
     every: { type: 'string', default: '5' }, busy: { type: 'string', default: '1' }, margin: { type: 'string', default: '20' },
     'bond-target': { type: 'string' }, 'status-file': { type: 'string' }, 'no-expire': { type: 'boolean', default: false },
   },
