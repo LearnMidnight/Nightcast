@@ -54,6 +54,7 @@ import {
   type Network,
   NETWORKS,
   nightcastProviders,
+  contractProviders,
   prepareProviders,
   nightIn,
   pendingNightIn,
@@ -75,6 +76,8 @@ import { sendLanded, sendPlan } from './wallet-send.js';
 import { currentCommit, type DeploymentRecord, readRecord, recordPath, writeRecord } from './record.js';
 import { checkRequest } from './check.js';
 import { callerPaysBackend, midnightBackend } from './mcp/backend.js';
+import { loadPqBuild, pqBackend, type PqStateView, readPqRecord } from './mcp/pq-backend.js';
+import { cachedReader, stateCacheSecs } from './state-cache.js';
 import { prepareRequestTx } from './mcp/prepare.js';
 import { checkPreparedRequest, isPreparedEra } from './mcp/prepared-tx.js';
 import { FeeGate, feeCoinsOf, mcpParallelFromEnv } from './mcp/gate.js';
@@ -127,11 +130,13 @@ const USAGE = `usage:
                            (the oracle takes n free slots back, to its payout; slots held by pending requests stay)
   ./nightcast mcp          --network <network> [--requester <requester secret file> [--wallet <file>]]
                            [--http <host:port> [--proxy-hops <n>] [--origins <a,b>]] [--per-hour 6] [--per-day 200]
-                           [--prepares-per-hour 30] [--proof-server-port <port>]
+                           [--prepares-per-hour 30] [--proof-server-port <port>] [--pq-record <file> --pq-build <dir>]
                            (an MCP server for AI agents: check requests and derive results. Over stdio by default, with
                            a wallet and requester it also makes requests, paid by that wallet. With --http and a requester
                            but no wallet, each caller pays its own request from its own wallet (docs/CALLER-PAYS.md);
-                           --wallet with --http is only for a private server on a loopback address. See docs/MCP.md)
+                           --wallet with --http is only for a private server on a loopback address. See docs/MCP.md.
+                           With --pq-record and --pq-build it serves a Nightcast PQ deployment instead (network/pq-oracle):
+                           its record from ops/deploy.mjs and its compiled contract with keys; not with caller-pays yet)
   ./nightcast pay          --network <network> --wallet <file> --era <v8|v9> --tx <hex or @file> [--seed <64 hex>]
                            [--refund-to <mn_addr_...>] [--confirm] [--proof-server-port <port>]
                            (pay and send a request a hosted Nightcast MCP server prepared for you. It first checks the
@@ -383,6 +388,8 @@ const main = async (argv: string[]): Promise<number> => {
     options: {
       wallet: { type: 'string' },
       requester: { type: 'string' },
+      'pq-record': { type: 'string' },
+      'pq-build': { type: 'string' },
       requesters: { type: 'string' },
       poll: { type: 'string' },
       tag: { type: 'string' },
@@ -916,7 +923,14 @@ const main = async (argv: string[]): Promise<number> => {
 
     case 'mcp': {
       const network = networkArg(values.network);
-      const record = readRecord(network);
+      // A Nightcast PQ deployment (network/pq-oracle) instead of the classic contract: its record and its build.
+      if (values['pq-record'] && !values['pq-build']) throw new Error('--pq-record needs --pq-build <dir> (the compiled PQ contract with its keys)');
+      if (values['pq-build'] && !values['pq-record']) throw new Error('--pq-build needs --pq-record <file> (the record ops/deploy.mjs wrote)');
+      const pq = values['pq-record'] ? { record: readPqRecord(values['pq-record']), build: await loadPqBuild(values['pq-build']!) } : undefined;
+      if (pq && pq.record.network !== network) throw new Error(`${values['pq-record']} is a deployment on ${pq.record.network}, not ${network}`);
+      const pqReader = (publicData: Parameters<typeof readContractState>[0]) =>
+        cachedReader(async () => (await readContractState(publicData, pq!.record.contractAddress)) as unknown as PqStateView | null, stateCacheSecs() * 1000);
+      const record = pq ? (undefined as unknown as DeploymentRecord) : readRecord(network);
       const stdioOut = values.http ? undefined : (() => {
         // stdout carries the protocol: the log and everything else go to stderr
         process.env.NIGHTCAST_LOG_FD = '2';
@@ -936,13 +950,16 @@ const main = async (argv: string[]): Promise<number> => {
       };
       if (!values.requester) {
         if (values.wallet) throw new Error('--wallet needs --requester (the requester secret the requests are made with)');
-        const backend = midnightBackend(network, record, rawPublicDataFor(network));
+        const backend = pq
+          ? pqBackend(network, pq.record, pq.build, pqReader(rawPublicDataFor(network)))
+          : midnightBackend(network, record, rawPublicDataFor(network));
         return runMcp({ backend, mode, logger: createLogger(), limits });
       }
-      const requesterFile = readKeyFile(values.requester, 'requester');
+      const requesterFile = readKeyFile(values.requester, pq ? 'pq-requester' : 'requester');
       if (!requesterFile.secret) throw new Error(`${values.requester} has no secret`);
       const secret = fromHex(requesterFile.secret);
       if (mode.kind === 'http' && !values.wallet) {
+        if (pq) throw new Error('a Nightcast PQ server does not offer caller-pays yet: give it --wallet, on a loopback --http address');
         // A hosted server: each caller's own wallet pays its request (docs/CALLER-PAYS.md). The server holds
         // no wallet and pays nothing; it proves each request and the caller balances, signs and sends it.
         const httpMode = mode;
@@ -977,7 +994,7 @@ const main = async (argv: string[]): Promise<number> => {
         const providers = wallet.then((w) => {
           session.logger.info(`Wallet open: requests are on (${walletAddress(w)}).`);
           watchdog.walletOpen();
-          return nightcastProviders(session, w);
+          return pq ? contractProviders(session, w, pq.build.dir) : nightcastProviders(session, w);
         });
         providers.catch((e: unknown) => session.logger.error(`The wallet could not open: ${e instanceof Error ? e.message : String(e)}`));
         // Several requests in flight at once (NIGHTCAST_MCP_PARALLEL, default 1), as many as the wallet has fee coins for.
@@ -1025,11 +1042,10 @@ const main = async (argv: string[]): Promise<number> => {
               }
             }
           : undefined;
-        const backend = midnightBackend(network, record, indexerPublicDataProvider(session.config.indexer, session.config.indexerWS), {
+        const requester = {
           secret,
-          providers,
           ...(schedule ? { schedule } : {}),
-          log: (line) => session.logger.info(line),
+          log: (line: string) => session.logger.info(line),
           refundTo: wallet.then(walletBytes),
           onSubmitted: () => watchdog.submitted(),
           readyToSend: () => watchdog.readyToSend(),
@@ -1037,11 +1053,16 @@ const main = async (argv: string[]): Promise<number> => {
             const age = watchdog.dustAgeSecs();
             return age === undefined ? undefined : `the wallet's DUST view is ${age} s old`;
           },
-          onSubmitError: (err) => {
+          onSubmitError: (err: unknown) => {
             session.logger.warn(`A request failed: ${failureText(err)}`);
             watchdog.failed(err);
           },
-        });
+        };
+        const publicData = indexerPublicDataProvider(session.config.indexer, session.config.indexerWS);
+        const backend = pq
+          ? pqBackend(network, pq.record, pq.build, pqReader(publicData), { ...requester, providers })
+          : midnightBackend(network, record, publicData, { ...requester, providers: providers as Promise<ReturnType<typeof nightcastProviders>> });
+        if (pq) session.logger.info(`Serving Nightcast PQ at ${pq.record.contractAddress} on ${network} (oracle key ${pq.record.oracleKey.slice(0, 16)}…).`);
         // How old the wallet's DUST view is, every 10 minutes: a view going stale shows before a request meets it.
         setInterval(() => {
           const age = watchdog.dustAgeSecs();
