@@ -125,3 +125,12 @@ The same call within the same minute gets the same transaction back without prov
 ## Payment
 
 Issue [#56](https://github.com/LearnMidnight/Nightcast/issues/56) asked for hosted servers to charge each caller. A hosted server now prepares each request and the caller's own wallet pays the fee to the contract in the same transaction; the server holds no wallet. [CALLER-PAYS.md](CALLER-PAYS.md) has the design, the alternatives considered and the checks.
+
+## Serving Nightcast PQ
+
+The same server serves a Nightcast PQ deployment (the single-operator post-quantum oracle,
+[network/pq-oracle](../network/pq-oracle/README.md)) when given its record and its compiled contract:
+`--pq-record <file> --pq-build <dir>`, with a `pq-requester` secret for `--requester`. The tools and
+their answers are the same; `nightcast_check_request` runs that contract's checks. For now such a server
+sends requests from its own wallet (on a loopback address) or only checks them; caller-pays is not
+offered for it yet.

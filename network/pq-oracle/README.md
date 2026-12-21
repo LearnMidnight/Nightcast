@@ -41,7 +41,8 @@ CI runs it in [`.github/workflows/pq-oracle.yml`](../../.github/workflows/pq-ora
 | [`ops/deploy.mjs`](ops/deploy.mjs) `offline` / `deploy` | Builds and checks every deploy transaction without sending; or deploys, locks and checks on chain, and writes the record |
 | [`ops/pq.mjs`](ops/pq.mjs) `accept-key`, `bond`, `withdraw`, `request`, `status` | One-off actions. `accept-key` pays fees to the oracle's own wallet unless `--payout` says otherwise; `request` waits for the answer and, with the oracle secret at hand, checks it |
 | [`ops/oracle.mjs`](ops/oracle.mjs) | The oracle: answers pending requests under its key, oldest deadline first; expires late ones (refunding the requester); optionally keeps the bond topped up; writes a status file |
-| [`vm/pq-preview.sh`](vm/pq-preview.sh) | The same on the VM, against Preview: compile, keys, the oracle's wallet and funding, offline, deploy, accept-key, bond, oracle-start/stop/log, request, status |
+| [`vm/pq-preview.sh`](vm/pq-preview.sh) | The same on the VM, against Preview: compile, keys, the oracle's wallet and funding, offline, deploy, accept-key, bond, oracle-start/stop/log, request, status; and the request service (below) |
+| [`vm/mcp-test.mjs`](vm/mcp-test.mjs) | A request through the request service the way LunaSpin's site asks (`nightcast_request_random`, then `nightcast_check_request` until answered), timed |
 
 ## On Preview (the order)
 
@@ -58,7 +59,39 @@ bash network/pq-oracle/vm/pq-preview.sh oracle-start
 bash network/pq-oracle/vm/pq-preview.sh request
 ```
 
+`accept-key` comes before `bond`: the contract takes bond only for an active key.
+
+First run, 21 Dec 2026: contract `e975193a…b0c1`, deployed and locked in two transactions; the key
+accepted (24 s) and 20 slots of bond (19 s); the first request sent in 27 s and answered 52 s after it
+started, its value checked against the oracle's secret.
+
+## The request service
+
+The Nightcast MCP server (`./nightcast mcp`, deploy/src/mcp) serves this contract when given its
+record and its build:
+
+```bash
+./nightcast mcp --network preview --http 127.0.0.1:6351 --wallet <its wallet> \
+  --requester <a pq-requester secret> --pq-record <record> --pq-build network/pq-oracle/check/out-pq
+```
+
+The tools are the same as for the classic contract (`nightcast_request_random`,
+`nightcast_check_request`, `nightcast_derive`), so a site that uses them needs only the server's address.
+The checks are this contract's: locked with exactly the build's circuits and verifier keys, the request
+bound to the published oracle key, its id given by the purpose and seed, and answered. A server with its
+own wallet sends the requests; caller-pays is not offered for this contract yet.
+
+On Preview:
+
+```bash
+npm run build -w @nightcast/deploy
+bash network/pq-oracle/vm/pq-preview.sh mcp-wallet
+bash network/pq-oracle/vm/pq-preview.sh fund-mcp 100
+bash network/pq-oracle/vm/pq-preview.sh mcp-start
+bash network/pq-oracle/vm/pq-preview.sh mcp-test
+```
+
 ## Next
 
-The request service LunaSpin uses (today's Nightcast MCP server, which speaks v1) taught this contract,
-then LunaSpin's own test site against Preview.
+LunaSpin's own test site against this request service on Preview; then a package anyone can download
+and run: the compiled contract with its keys, a setup wizard, a library for the asking side.
