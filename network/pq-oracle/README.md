@@ -41,7 +41,7 @@ CI runs it in [`.github/workflows/pq-oracle.yml`](../../.github/workflows/pq-ora
 | [`ops/deploy.mjs`](ops/deploy.mjs) `offline` / `deploy` | Builds and checks every deploy transaction without sending; or deploys, locks and checks on chain, and writes the record |
 | [`ops/pq.mjs`](ops/pq.mjs) `accept-key`, `bond`, `withdraw`, `request`, `status` | One-off actions. `accept-key` pays fees to the oracle's own wallet unless `--payout` says otherwise; `request` waits for the answer and, with the oracle secret at hand, checks it |
 | [`ops/oracle.mjs`](ops/oracle.mjs) | The oracle: answers pending requests under its key, oldest deadline first; expires late ones (refunding the requester); optionally keeps the bond topped up; writes a status file |
-| [`vm/pq-preview.sh`](vm/pq-preview.sh) | The same on the VM, against Preview: compile, keys, the oracle's wallet and funding, offline, deploy, accept-key, bond, oracle-start/stop/log, request, status; and the request service (below) |
+| [`vm/pq-vm.sh`](vm/pq-vm.sh), run as [`vm/pq-preview.sh`](vm/pq-preview.sh) or [`vm/pq-preprod.sh`](vm/pq-preprod.sh) | The same on the VM, on Preview or Preprod: compile, keys, the oracle's wallet and funding, offline, deploy, accept-key, bond, oracle-start/stop/log, request, status; and the request service (below). Each network has its own folder for keys, wallets, the record and logs; both use one compiled build |
 | [`vm/mcp-test.mjs`](vm/mcp-test.mjs) | A request through the request service the way LunaSpin's site asks (`nightcast_request_random`, then `nightcast_check_request` until answered), timed |
 
 ## On Preview (the order)
@@ -64,6 +64,27 @@ bash network/pq-oracle/vm/pq-preview.sh request
 First run, 21 Dec 2026: contract `e975193a…b0c1`, deployed and locked in two transactions; the key
 accepted (24 s) and 20 slots of bond (19 s); the first request sent in 27 s and answered 52 s after it
 started, its value checked against the oracle's secret.
+
+## On Preprod (the order)
+
+The same contract, from the same build, with our own node and indexer (Blockfrost closes Midnight
+Preprod on 30 Dec 2026). Its folder is `/root/nightcast-secrets/pq-preprod`, inside the backups; the
+paying wallet is the retired Starfall v2 oracle wallet.
+
+```bash
+bash network/pq-oracle/vm/pq-preprod.sh node-env
+bash network/pq-oracle/vm/pq-preprod.sh keys
+bash network/pq-oracle/vm/pq-preprod.sh oracle-wallet
+bash network/pq-oracle/vm/pq-preprod.sh mcp-wallet
+bash network/pq-oracle/vm/pq-preprod.sh fund 200
+bash network/pq-oracle/vm/pq-preprod.sh fund-mcp 100
+bash network/pq-oracle/vm/pq-preprod.sh deploy
+bash network/pq-oracle/vm/pq-preprod.sh accept-key
+bash network/pq-oracle/vm/pq-preprod.sh bond 20
+bash network/pq-oracle/vm/pq-preprod.sh oracle-start
+bash network/pq-oracle/vm/pq-preprod.sh mcp-start
+bash network/pq-oracle/vm/pq-preprod.sh mcp-test
+```
 
 ## The request service
 
