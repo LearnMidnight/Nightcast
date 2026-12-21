@@ -22,7 +22,7 @@ const call = async (name, args) => {
 };
 
 const health = await fetch(`http://127.0.0.1:${values.port}/health`).then((r) => r.json()).catch(() => undefined);
-if (!health) throw new Error(`no MCP server on 127.0.0.1:${values.port}: bash network/pq-oracle/vm/pq-preview.sh mcp-start`);
+if (!health) throw new Error(`no MCP server on 127.0.0.1:${values.port}: bash network/pq-oracle/vm/pq-<network>.sh mcp-start (it takes a minute to open)`);
 const seed = Buffer.from(webcrypto.getRandomValues(new Uint8Array(32))).toString('hex');
 const started = Date.now();
 const secs = () => Math.round((Date.now() - started) / 1000);
