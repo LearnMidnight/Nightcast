@@ -148,6 +148,26 @@ try {
   ok(hex(out1) === hex(refOut(oracleA.sk, id1)) && hex(L().requests.lookup(id1).output) === hex(out1) && L().requests.lookup(id1).status === P.Status.fulfilled,
     'the answer is exactly SHA-256(domain, sk, id), stored with the request');
   ok(paid(oracleA.payout) === FEE && L().bondSlots === 9n, 'the fee goes to the oracle\'s payout and the slot comes back to the bond');
+  {
+    // Where a browser finds it: LunaSpin's certificate reads the raw contract state with Midnight's on-chain
+    // runtime (lunardraw lunaspin/src/chain.js), so the layout it assumes is checked here.
+    const wide = (x) => { const o = new Uint8Array(32); o.set(x.subarray(0, 32)); return hex(o); };
+    const le = (x) => { let n = 0n; for (let i = x.length - 1; i >= 0; i--) n = (n << 8n) | BigInt(x[i]); return n; };
+    const find = (v, path) => {
+      if (v.type() === 'map') return { map: v.asMap(), path };
+      if (v.type() !== 'array') return undefined;
+      const a = v.asArray();
+      for (let i = 0; i < a.length; i++) { const f = find(a[i], [...path, i]); if (f) return f; }
+      return undefined;
+    };
+    const found = find(state.data.state ?? state.data, []);
+    const key = found?.map.keys().find((k) => wide(k.value[0]) === hex(id1));
+    const a = key ? found.map.get(key).asCell().value : [];
+    const r = L().requests.lookup(id1);
+    ok(found?.path.join('.') === '0.0' && a.length === 11 && le(a[0]) === 1n && wide(a[1]) === hex(r.requester) && wide(a[3]) === hex(L().oracleKey) &&
+      le(a[4]) === r.deadline && wide(a[5]) === hex(out1) && le(a[6]) === FEE && le(a[7]) === COLLATERAL,
+      `in the raw state, requests are at [0][0] (found at ${found?.path.join('.')}), each a ${a.length}-field cell: status, requester, tag, oracle key, deadline, output, fee, collateral, …`);
+  }
   await fails(call('fulfil', [id1], oracleA), /not pending/, 'a request is answered once');
   const outBob = await call('fulfil', [idBob], oracleA);
   ok(hex(outBob) !== hex(out1), 'different requests give different values');
