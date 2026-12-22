@@ -16,7 +16,7 @@
  *       checks the answer is SHA-256("ncpq:out:v0" || sk || id).
  *   status [--wallet <wallet>] [--json <file>]
  *       The contract's state: key, term, payout, bond, settings, and the newest requests.
- *   All: [--network preview] [--proof-server-port 6305]
+ *   All: --network preview|preprod (required) [--proof-server-port 6305]
  */
 import { createHash, webcrypto } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -27,7 +27,7 @@ import { P, errorText, fromHex, hex, jsonText, outputOf, readRecord, say, secret
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    wallet: { type: 'string' }, keys: { type: 'string' }, network: { type: 'string', default: 'preview' }, 'proof-server-port': { type: 'string', default: '6305' },
+    wallet: { type: 'string' }, keys: { type: 'string' }, network: { type: 'string' }, 'proof-server-port': { type: 'string', default: '6305' },
     payout: { type: 'string' }, slots: { type: 'string' }, purpose: { type: 'string', default: 'nightcast-pq test' },
     window: { type: 'string', default: '600' }, wait: { type: 'string', default: '600' }, json: { type: 'string' },
   },

@@ -18,7 +18,7 @@
  *   node network/pq-oracle/ops/deploy.mjs deploy --wallet <file> --keys <dir> [settings]
  *       The deployment. --keys holds oracle.secret and operator.secret (ops/keys.mjs init makes them).
  *       Writes network/pq-oracle/deployments/<network>.json (NIGHTCAST_PQ_RECORD to put it elsewhere).
- *   Both: [--network preview] [--proof-server-port 6305]
+ *   Both: --network preview|preprod (required) [--proof-server-port 6305]
  *
  * Settings, fixed for the life of the contract: --min 60 --max 86400 (seconds: a request's deadline
  * must be between these from now; max is also how long an unapproved key change waits) --fee 0.1
@@ -46,7 +46,7 @@ import {
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
-    wallet: { type: 'string' }, network: { type: 'string', default: 'preview' }, 'proof-server-port': { type: 'string', default: '6305' },
+    wallet: { type: 'string' }, network: { type: 'string' }, 'proof-server-port': { type: 'string', default: '6305' },
     keys: { type: 'string' },
     min: { type: 'string', default: '60' }, max: { type: 'string', default: '86400' }, fee: { type: 'string', default: '0.1' }, collateral: { type: 'string', default: '1' },
   },

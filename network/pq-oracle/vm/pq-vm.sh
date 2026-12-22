@@ -37,6 +37,7 @@
 set -euo pipefail
 
 NET=${PQ_NET:?run this through pq-preview.sh or pq-preprod.sh}
+export NET   # the background loops (oracle-start, mcp-start) read it too
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 ME=${PQ_ME:-$0}
 REPO=${PQ_REPO:-/root/Nightcast-preview}
