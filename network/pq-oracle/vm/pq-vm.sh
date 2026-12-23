@@ -238,6 +238,7 @@ StartLimitIntervalSec=0
 Type=simple
 WorkingDirectory=$REPO
 Environment=PQ_NET=$NET NET=$NET HOME=/root
+Environment=NIGHTCAST_PQ_RECORD=$NIGHTCAST_PQ_RECORD
 Environment=PATH=$(dirname "$NODE"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 $ENVFILE
 ExecStartPre=/bin/bash $SELF wait-proof
