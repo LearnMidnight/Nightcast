@@ -41,7 +41,7 @@ CI runs it in [`.github/workflows/pq-oracle.yml`](../../.github/workflows/pq-ora
 | [`ops/deploy.mjs`](ops/deploy.mjs) `offline` / `deploy` | Builds and checks every deploy transaction without sending; or deploys, locks and checks on chain, and writes the record |
 | [`ops/pq.mjs`](ops/pq.mjs) `accept-key`, `bond`, `withdraw`, `request`, `status` | One-off actions. `accept-key` pays fees to the oracle's own wallet unless `--payout` says otherwise; `request` waits for the answer and, with the oracle secret at hand, checks it |
 | [`ops/oracle.mjs`](ops/oracle.mjs) | The oracle: answers pending requests under its key, oldest deadline first; expires late ones (refunding the requester); optionally keeps the bond topped up; writes a status file |
-| [`vm/pq-vm.sh`](vm/pq-vm.sh), run as [`vm/pq-preview.sh`](vm/pq-preview.sh) or [`vm/pq-preprod.sh`](vm/pq-preprod.sh) | The same on the VM, on Preview or Preprod: compile, keys, the oracle's wallet and funding, offline, deploy, accept-key, bond, oracle-start/stop/log, request, status; and the request service (below). Each network has its own folder for keys, wallets, the record and logs; both use one compiled build |
+| [`vm/pq-vm.sh`](vm/pq-vm.sh), run as [`vm/pq-preview.sh`](vm/pq-preview.sh) or [`vm/pq-preprod.sh`](vm/pq-preprod.sh) | The same on the VM, on Preview or Preprod: compile, keys, the oracle's wallet and funding, offline, deploy, accept-key, bond, oracle-start/stop/log, request, status; the request service (below); and services-install/-status/-remove, which run both as system services. Each network has its own folder for keys, wallets, the record and logs; both use one compiled build |
 | [`vm/mcp-test.mjs`](vm/mcp-test.mjs) | A request through the request service the way LunaSpin's site asks (`nightcast_request_random`, then `nightcast_check_request` until answered), timed |
 
 ## On Preview (the order)
@@ -84,6 +84,23 @@ bash network/pq-oracle/vm/pq-preprod.sh bond 20
 bash network/pq-oracle/vm/pq-preprod.sh oracle-start
 bash network/pq-oracle/vm/pq-preprod.sh mcp-start
 bash network/pq-oracle/vm/pq-preprod.sh mcp-test
+```
+
+To keep them running for good, make them system services. `services-install` stops the two
+background loops, then installs, enables and starts `nightcast-pq-oracle-preprod` and
+`nightcast-pq-mcp-preprod`:
+
+- they start at boot, after waiting up to 5 minutes for the proof server, and restart 15 s after
+  any exit;
+- they write to the same `oracle.log` and `mcp.log`;
+- the proof server container is set to restart after a reboot too.
+
+From then on, `oracle-start`/`-stop` and `mcp-start`/`-stop` start and stop the services, and
+`services-remove` goes back to the loops.
+
+```bash
+bash network/pq-oracle/vm/pq-preprod.sh services-install
+bash network/pq-oracle/vm/pq-preprod.sh services-status
 ```
 
 ## The request service

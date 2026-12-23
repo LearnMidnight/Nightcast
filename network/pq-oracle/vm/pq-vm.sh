@@ -33,6 +33,13 @@
 #   bash pq-<net>.sh fund-mcp [tNIGHT]  send its wallet tNIGHT from the paying wallet (default 100)
 #   bash pq-<net>.sh mcp-start          run it in the background (restarts itself if it exits)
 #   bash pq-<net>.sh mcp-stop | mcp-log [lines]
+# As system services (start at boot, restart if they exit; the logs stay the same files):
+#   bash pq-<net>.sh services-install   stop the background loops, then install, enable and start
+#                                       nightcast-pq-oracle-<net> and nightcast-pq-mcp-<net> (as root)
+#   bash pq-<net>.sh services-status    are they running, and does the request service answer
+#   bash pq-<net>.sh services-remove    stop, disable and remove them (oracle-start and mcp-start then
+#                                       run the background loops again)
+# Once installed, oracle-start/stop and mcp-start/stop start and stop the services.
 #   bash pq-<net>.sh mcp-test [purpose] a request through it, as LunaSpin asks, timed to the answer
 set -euo pipefail
 
@@ -67,7 +74,20 @@ PIDFILE=$DATA/oracle.pid
 MCW=$DATA/mcp-wallet.secret
 MCP_LOG=$DATA/mcp.log
 MCP_PID=$DATA/mcp.pid
+ORACLE_UNIT=nightcast-pq-oracle-$NET
+MCP_UNIT=nightcast-pq-mcp-$NET
+UNIT_DIR=${PQ_UNIT_DIR:-/etc/systemd/system}
+PROOF_CONTAINER=${PQ_PROOF_CONTAINER:-preview-proof}
 say() { echo "== $*"; }
+has_unit() { [ -f "$UNIT_DIR/$1.service" ]; }
+# stop one of the background loops by its pid file (the loop and the program it runs)
+stop_loop() {
+  [ -f "$1" ] || return 0
+  local p; p=$(cat "$1")
+  pkill -TERM -P "$p" 2>/dev/null || true
+  kill "$p" 2>/dev/null || true
+  rm -f "$1"
+}
 mkdir -p "$DATA" && chmod 700 "$DATA"
 if [ -f "$OWN_NODE_ENV" ]; then set -a; . "$OWN_NODE_ENV"; set +a; fi
 cd "$REPO"
@@ -132,18 +152,18 @@ case "${1:-}" in
     ;;
   oracle-start)
     own_node
-    deployed; proof_up
+    deployed
+    if has_unit "$ORACLE_UNIT"; then systemctl start "$ORACLE_UNIT"; say "started $ORACLE_UNIT: bash $ME oracle-log"; exit 0; fi
+    proof_up
     if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then echo "the oracle is running already (pid $(cat "$PIDFILE"))" >&2; exit 1; fi
     nohup bash -c 'while :; do node network/pq-oracle/ops/oracle.mjs --network "$NET" --proof-server-port "$1" --wallet "$2" --keys "$3" --status-file "$3/oracle-status.json" ${BOND_TARGET:+--bond-target "$BOND_TARGET"}; echo "== exited ($?); starting again in 15 s"; sleep 15; done' pq-oracle-loop "$PORT" "$ORW" "$DATA" >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
     say "the oracle is starting (pid $!): bash $ME oracle-log"
     ;;
   oracle-stop)
+    if has_unit "$ORACLE_UNIT"; then systemctl stop "$ORACLE_UNIT"; say "stopped $ORACLE_UNIT (it starts again at boot; services-remove to stop that)"; exit 0; fi
     [ -f "$PIDFILE" ] || { echo "not running (no pid file)" >&2; exit 0; }
-    p=$(cat "$PIDFILE")
-    pkill -TERM -P "$p" 2>/dev/null || true
-    kill "$p" 2>/dev/null || true
-    rm -f "$PIDFILE"
+    stop_loop "$PIDFILE"
     say "stopped"
     ;;
   oracle-log)
@@ -173,6 +193,7 @@ case "${1:-}" in
     ;;
   mcp-start)
     own_node
+    if has_unit "$MCP_UNIT"; then systemctl start "$MCP_UNIT"; say "started $MCP_UNIT: bash $ME mcp-log"; exit 0; fi
     deployed; built; proof_up
     [ -f "$MCW" ] || { echo "no wallet for the request service yet: bash $ME mcp-wallet" >&2; exit 1; }
     [ -f deploy/dist/mcp/pq-backend.js ] || { echo "the deploy package is not built with PQ support: npm run build -w @nightcast/deploy" >&2; exit 1; }
@@ -183,15 +204,94 @@ case "${1:-}" in
     say "the request service is starting on 127.0.0.1:$MCP_PORT (pid $!): bash $ME mcp-log"
     ;;
   mcp-stop)
+    if has_unit "$MCP_UNIT"; then systemctl stop "$MCP_UNIT"; say "stopped $MCP_UNIT (it starts again at boot; services-remove to stop that)"; exit 0; fi
     [ -f "$MCP_PID" ] || { echo "not running (no pid file)" >&2; exit 0; }
-    p=$(cat "$MCP_PID")
-    pkill -TERM -P "$p" 2>/dev/null || true
-    kill "$p" 2>/dev/null || true
-    rm -f "$MCP_PID"
+    stop_loop "$MCP_PID"
     say "stopped"
     ;;
   mcp-log)
     tail -n "${2:-30}" "$MCP_LOG"
+    ;;
+  wait-proof)
+    # the services run this before starting: the proof server can take a few minutes after a reboot
+    for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$PORT/health" >/dev/null && exit 0; sleep 5; done
+    echo "the proof server on $PORT didn't answer within 5 minutes" >&2; exit 1
+    ;;
+  services-install)
+    [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
+    own_node
+    deployed; built
+    [ -f "$ORW" ] || { echo "no oracle wallet yet: bash $ME oracle-wallet" >&2; exit 1; }
+    [ -f "$MCW" ] || { echo "no wallet for the request service yet: bash $ME mcp-wallet" >&2; exit 1; }
+    [ -f deploy/dist/mcp/pq-backend.js ] || { echo "the deploy package is not built with PQ support: npm run build -w @nightcast/deploy" >&2; exit 1; }
+    NODE=$(command -v node) || { echo "node isn't on the PATH" >&2; exit 1; }
+    ENVFILE=""; [ -f "$OWN_NODE_ENV" ] && ENVFILE="EnvironmentFile=$OWN_NODE_ENV"
+    unit() { # name, description, the program and its arguments, log file
+      cat > "$UNIT_DIR/$1.service.tmp" <<UNIT
+[Unit]
+Description=$2
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=$REPO
+Environment=PQ_NET=$NET NET=$NET HOME=/root
+Environment=PATH=$(dirname "$NODE"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+$ENVFILE
+ExecStartPre=/bin/bash $SELF wait-proof
+ExecStart=$3
+Restart=always
+RestartSec=15
+UMask=0077
+StandardOutput=append:$4
+StandardError=append:$4
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+      mv "$UNIT_DIR/$1.service.tmp" "$UNIT_DIR/$1.service"
+    }
+    unit "$ORACLE_UNIT" "Nightcast PQ oracle ($NET)" \
+      "$NODE network/pq-oracle/ops/oracle.mjs --network $NET --proof-server-port $PORT --wallet $ORW --keys $DATA --status-file $DATA/oracle-status.json${BOND_TARGET:+ --bond-target $BOND_TARGET}" "$LOG"
+    unit "$MCP_UNIT" "Nightcast PQ request service ($NET, 127.0.0.1:$MCP_PORT)" \
+      "$REPO/nightcast mcp --network $NET --http 127.0.0.1:$MCP_PORT --wallet $MCW --requester $DATA/requester.secret --pq-record $NIGHTCAST_PQ_RECORD --pq-build network/pq-oracle/check/out-pq --per-hour 200 --per-day 500 --proof-server-port $PORT" "$MCP_LOG"
+    say "wrote $UNIT_DIR/$ORACLE_UNIT.service and $UNIT_DIR/$MCP_UNIT.service"
+    # the background loops stop first, so two copies never run at once
+    stop_loop "$PIDFILE"; stop_loop "$MCP_PID"
+    sleep 2
+    if pgrep -f 'pq-[o]racle-loop|pq-[m]cp-loop' >/dev/null; then
+      echo "a background loop is still running (pids: $(pgrep -f 'pq-[o]racle-loop|pq-[m]cp-loop' | tr '\n' ' ')); stop it, then run this again" >&2; exit 1
+    fi
+    for _ in $(seq 1 10); do ss -ltn | grep -q "127.0.0.1:$MCP_PORT " || break; sleep 1; done
+    if ss -ltn | grep -q "127.0.0.1:$MCP_PORT "; then echo "something is still listening on 127.0.0.1:$MCP_PORT" >&2; exit 1; fi
+    say "the background loops are stopped"
+    # the proof server comes back after a reboot too
+    if docker inspect "$PROOF_CONTAINER" >/dev/null 2>&1 && [ "$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$PROOF_CONTAINER")" = no ]; then
+      docker update --restart unless-stopped "$PROOF_CONTAINER" >/dev/null && say "$PROOF_CONTAINER now starts again after a reboot"
+    fi
+    systemctl daemon-reload
+    systemctl enable --now "$ORACLE_UNIT" "$MCP_UNIT"
+    say "enabled and started $ORACLE_UNIT and $MCP_UNIT. The request service needs about a minute to open its wallet: bash $ME services-status"
+    ;;
+  services-status)
+    for u in "$ORACLE_UNIT" "$MCP_UNIT"; do
+      if has_unit "$u"; then echo "$u: $(systemctl is-active "$u" || true), $(systemctl is-enabled "$u" 2>/dev/null || true) at boot"; else echo "$u: not installed"; fi
+    done
+    h=$(curl -s -m 5 "http://127.0.0.1:$MCP_PORT/health" | grep -o '"ok":true' || true)
+    echo "request service (127.0.0.1:$MCP_PORT): ${h:-not answering yet}"
+    ;;
+  services-remove)
+    [ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
+    for u in "$ORACLE_UNIT" "$MCP_UNIT"; do
+      has_unit "$u" || continue
+      systemctl disable --now "$u" || true
+      rm -f "$UNIT_DIR/$u.service"
+      say "removed $u"
+    done
+    systemctl daemon-reload
+    say "oracle-start and mcp-start now run the background loops again"
     ;;
   mcp-test)
     node network/pq-oracle/vm/mcp-test.mjs --port "$MCP_PORT" ${2:+--purpose "$2"}
