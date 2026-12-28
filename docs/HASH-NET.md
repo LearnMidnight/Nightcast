@@ -38,6 +38,16 @@ and to make the house retire at once. They still couldn't choose a value. So wit
 **for testing only**, whatever its size. Before real value, joining needs something hard to repeat: the plan is a Cardano
 stake pool behind each operator (minted blocks, at least six months old), as the curve-based network has.
 
+## Stages (Jack, 29 Dec 2026)
+
+1. **Build:** the contract and the operator program; the house alone on Preprod.
+2. **The open test:** anyone joins, with no requirements, to test the threshold with real operators: the key setup
+   between them, values from any t seats, fees and fines. One person running several operators is accepted here.
+3. **Stake pool operators:** a new contract (this one can't be changed) in which every operator is backed by a Cardano
+   stake pool that has minted blocks and is at least six months old; later, when Midnight lets stake pools produce its
+   blocks, that too. Seats in the open test end with the test.
+4. **Mainnet:** only after an independent security audit.
+
 ## What changed from the curve-based network
 
 - **One house operator, not four,** and one group. More groups come later, because committees above 5 need too many subkeys.
