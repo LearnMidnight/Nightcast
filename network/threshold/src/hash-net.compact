@@ -262,7 +262,8 @@ export pure circuit outputOf(k: Bytes<32>, id: Bytes<32>): Bytes<32> {
   return persistentHash<[Bytes<32>, Bytes<32>, Bytes<32>]>([pad(32, "nightcast-hash:output:v1"), k, id]);
 }
 
-// The value: every subkey's output, with zeros past the committee's last subkey.
+// The value of a committee of more than one: every subkey's output, with zeros past its last subkey.
+// (The house alone: the output itself.)
 export pure circuit valueOf(id: Bytes<32>, ys: Vector<10, Bytes<32>>): Bytes<32> {
   return persistentHash<[Bytes<32>, Bytes<32>, Vector<10, Bytes<32>>]>([pad(32, "nightcast-hash:value:v1"), id, ys]);
 }
@@ -701,7 +702,8 @@ circuit markTimely(r: Request, j: Uint<8>): [] {
   }
 }
 
-// The house alone: its answer is the value, in one transaction.
+// The house alone: its one subkey's output is the value, in one transaction (with no second hash, so
+// that the proof stays small).
 export circuit answerAlone(id: Bytes<32>): Bytes<32> {
   const rid = disclose(id);
   assert(requests.member(rid), "unknown request");
@@ -709,10 +711,7 @@ export circuit answerAlone(id: Bytes<32>): Bytes<32> {
   assert(committees.lookup(r.epoch).n == 1, "that request has a larger committee: use answer");
   assert(!r.done, "already answered");
   assertSeat(r.epoch, 1);
-  const y = provedOutput(r.epoch, 0, rid);
-  const none = default<Bytes<32>>;
-  const v = valueOf(rid, [y, none, none, none, none, none, none, none, none, none]);
-  outputs.insert(subKey(r.number, 0), y);
+  const v = provedOutput(r.epoch, 0, rid);
   requests.insert(rid, Request { ...r, done: true, value: v });
   markTimely(r, 1);
   return v;

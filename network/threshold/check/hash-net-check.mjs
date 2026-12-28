@@ -63,7 +63,7 @@ const takesPart = (e, j) => j > 0 && L().dealt.member(F.seatKey(e, u(j))) && L()
 /** Subkey s's parts as they count, and the subkey, from what the operators keep. */
 const partsFor = (e, s) => table(L().holders, committee(e).n, s).map((h) => (takesPart(e, h) ? part(seatOf(e, h), e, s) : ZERO));
 const subkeyFor = (e, s) => F.subkeyOf(SELF, e, s, partsFor(e, s));
-const expected = (e, id) => F.valueOf(id, Array.from({ length: 10 }, (_, s) => (s < Number(committee(e).m) ? F.outputOf(subkeyFor(e, u(s)), id) : ZERO)));
+const expected = (e, id) => (committee(e).n === 1n ? F.outputOf(subkeyFor(e, 0n), id) : F.valueOf(id, Array.from({ length: 10 }, (_, s) => (s < Number(committee(e).m) ? F.outputOf(subkeyFor(e, u(s)), id) : ZERO))));
 const money = (what) => {
   let bonds = 0n; for (const o of everyone.values()) if (L().bonds.member(o.id)) bonds += L().bonds.lookup(o.id).read();
   let earned = 0n; for (const [, a] of L().earned) earned += a;
