@@ -69,6 +69,7 @@ import { type DustTimeWallet, declareFeesAtDustTime } from './dust-time.js';
 import { type RefusalWallet, explainRefusals } from './explain-refusal.js';
 import { blockfrostGate, installMeter, isBlockfrostHost, reportUsage } from './blockfrost-meter.js';
 import { ownIndexer } from './endpoints.js';
+import { httpSubmitter, submitUrls } from './http-submit.js';
 import { redact } from './redact-output.js';
 export { redact };
 
@@ -420,6 +421,9 @@ export const connect = async (
       : await DynamicProofServerContainer.start(logger, undefined, base.networkId);
   const config: EnvironmentConfiguration = { ...base, proofServer: proofServer.getUrl() };
 
+  // Only how many: an address can hold a key.
+  const submitTo = submitUrls().length;
+  if (submitTo > 0) logger.info(`Sending transactions over HTTP (NIGHTCAST_SUBMIT_URL, ${submitTo} address${submitTo === 1 ? '' : 'es'})`);
   logger.info(`Checking the ${network} node, indexer and proof server...`);
   logger.debug(`WebSocket implementation: ${webSocket}`);
   const problems = (
@@ -509,7 +513,9 @@ export const openWallet = async (session: Session, opts: WalletOptions = {}): Pr
   const persist = session.network !== 'local' && process.env.NIGHTCAST_NO_WALLET_STATE !== '1';
   const prover = opts.prover ?? (session.remoteProver ? 'wasm' : 'server');
   if (prover === 'wasm') session.logger.info("The wallet proves its own fees in-process (keys from Midnight's servers, fetched once).");
-  const steady = opts.steadySubmit ?? session.remoteProver === true;
+  // NIGHTCAST_SUBMIT_URL: transactions go to that node over HTTP (http-submit.ts), with the same tries and time limits.
+  const urls = submitUrls();
+  const steady = urls.length > 0 || (opts.steadySubmit ?? session.remoteProver === true);
   const indexer = steady ? indexerPublicDataProvider(session.config.indexer, session.config.indexerWS) : undefined;
   const built = await buildWallet(
     session.config,
@@ -521,6 +527,15 @@ export const openWallet = async (session: Session, opts: WalletOptions = {}): Pr
     steady
       ? {
           log: (m) => session.logger.info(m),
+          ...(urls.length > 0
+            ? {
+                settleMs: 0,
+                make: (() => {
+                  const submitter = httpSubmitter({ urls, landed: (txId) => indexer!.watchForTxData(txId), log: (m) => session.logger.info(m) });
+                  return () => submitter;
+                })(),
+              }
+            : {}),
           // the indexer has it in a block: give it a few seconds to say so
           seen: async (txId) =>
             Promise.race([
