@@ -508,15 +508,15 @@ export circuit openEpoch(now: Uint<64>): Uint<64> {
   const own = (n == 1 ? 0 : withHouse ? n - 1 : n) as Uint<8>;
   const e = (opened + 1) as Uint<64>;
   opened = e;
-  const from = cursor > k ? 0 : cursor;
+  const start = cursor > k ? 0 : cursor;
   for (const x of 0..5) {
     if (x < own) {
-      const p = (from + x + 1) as Uint<32>;
+      const p = (start + x + 1) as Uint<32>;
       seat(e, (x + 1) as Uint<8>, places.lookup((p > k ? p - k : p) as Uint<32>));
     }
   }
-  const to = (from + own) as Uint<32>;
-  cursor = (to > k ? to - k : to) as Uint<32>;
+  const end = (start + own) as Uint<32>;
+  cursor = (end > k ? end - k : end) as Uint<32>;
   if (withHouse) {
     seat(e, n, house);
   }
