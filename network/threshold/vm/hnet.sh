@@ -59,6 +59,7 @@ deployed() { [ -f "$DATA/hash-net-preprod.json" ]; }
 busy() { systemctl is-active --quiet nightcast-hnet-run; }
 
 code() { # a checkout of its own, so the live oracle's program is never changed under it
+  if [ ! -d "$REPO" ] && [ -e "$REPO.new" ]; then echo "a half-made copy is at $REPO.new: paste this into the chat"; return 1; fi
   [ -d "$REPO" ] || cp -a "$SRC" "$REPO.new" || return 1
   [ -d "$REPO" ] || mv "$REPO.new" "$REPO" || return 1
   cd "$REPO" && git fetch -q origin "$BRANCH" && git checkout -q -f -B "$BRANCH" FETCH_HEAD || return 1

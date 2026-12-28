@@ -48,6 +48,15 @@ stake pool behind each operator (minted blocks, at least six months old), as the
    blocks, that too. Seats in the open test end with the test.
 4. **Mainnet:** only after an independent security audit.
 
+## The first test on a real network
+
+With every operator's key in one place, to prove each call and time its proof before anyone else joins:
+`network/threshold/ops/hash-ops.mjs` (each call, and a check of every value against the one worked out from all the
+subkeys), `hash-deploy.mjs` (deploy in steps, lock, check), and on the VM `network/threshold/vm/hnet.sh`
+(`setup`, `deploy`, `alone`, `join <n>`, `epoch`, `ask`). The scripts' own functions are checked against the compiled
+contract in memory (`ops/hash-lib.check.mjs`, run by `run-hash-net.sh`). This is not the operator program: that one
+gives each operator its own machine and sends the parts between them.
+
 ## What changed from the curve-based network
 
 - **One house operator, not four,** and one group. More groups come later, because committees above 5 need too many subkeys.
