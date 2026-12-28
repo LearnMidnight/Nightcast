@@ -4,6 +4,9 @@
 #   bash /root/hnet.sh setup       once, in the background (about half an hour): its own copy of the program,
 #                                  the contract compiled and checked, the operators' keys
 #   bash /root/hnet.sh status      how far setup is; afterwards, what the chain shows of the contract
+#   bash /root/hnet.sh wallet      its own wallet: made once, its address shown, and its first sync started in the
+#                                  background (about an hour). Send it test NIGHT from the faucet meanwhile
+#   bash /root/hnet.sh fund [n]    or send it n tNIGHT (500) from the old test wallet, when nothing else is using that
 #   bash /root/hnet.sh deploy      deploy the contract and lock it
 #   bash /root/hnet.sh alone       the house registers, sets up by itself and answers a request (about 25 minutes)
 #   bash /root/hnet.sh join <n>    op-1 to op-<n> register: they count from the next committee
@@ -17,8 +20,8 @@
 #
 # deploy, alone, join, epoch, ask and do run in the background: they go on if the window closes, and a run
 # that stalls is started again. One at a time. Everything here is its own: checkout /root/Nightcast-hash,
-# data /root/nightcast-secrets/hash-net, proof server `hash-proof` on 127.0.0.1:6304. It reads Midnight
-# through the same node and indexer as the live oracle, and pays from the old test wallet (test tokens).
+# data /root/nightcast-secrets/hash-net, proof server `hash-proof` on 127.0.0.1:6304, and a wallet of its own
+# (wallet.secret in its data; test tokens). It reads Midnight through the same node and indexer as the live oracle.
 # Nothing of LunaSpin is started, stopped or changed; its spins may take a little longer during a proof.
 #
 # The contract's times, fixed when it is deployed (seconds): SLACK=120 DEAL=600 STEP=900 ANSWER=600 EPOCH=7200.
@@ -28,7 +31,9 @@ LIVE=${LIVE:-/root/nightcast-secrets/pq-preprod}
 SRC=${SRC:-/root/Nightcast-preview}
 REPO=${REPO:-/root/Nightcast-hash}
 DATA=${DATA:-/root/nightcast-secrets/hash-net}
-WALLET=${HNET_WALLET:-/root/nightcast-secrets/v2-oracle-wallet.secret}
+WALLET=${HNET_WALLET:-$DATA/wallet.secret}
+PAYER=${HNET_PAYER:-/root/nightcast-secrets/v2-oracle-wallet.secret}
+FAUCET=https://midnight-tmnight-preprod.nethermind.dev/
 UNITS=${UNITS:-/etc/systemd/system}
 SELF=${SELF:-/usr/local/bin/nightcast-hnet}
 COMPACTC=${COMPACTC:-/root/compactc-0.36.1/compactc}
@@ -57,6 +62,10 @@ chain_env() { set -a; . "$DATA/own-node.env"; set +a; export NIGHTCAST_TNET_RECO
 is_setup() { [ -f "$DATA/.done-keys" ]; }
 deployed() { [ -f "$DATA/hash-net-preprod.json" ]; }
 busy() { systemctl is-active --quiet nightcast-hnet-run; }
+has_wallet() { [ -f "$WALLET" ]; }
+ready() { [ -f "$DATA/.wallet-ready" ] || die "its wallet isn't ready yet. See how far: bash /root/hnet.sh log   (not made yet: bash /root/hnet.sh wallet)"; }
+# The wallet's address, from its file (the seed is never printed).
+address() { (cd "$REPO" && node -e 'import("@nightcast/deploy").then((d) => process.stdout.write(d.walletAddressOf("preprod", JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).seed)))' "$WALLET"); }
 
 code() { # a checkout of its own, so the live oracle's program is never changed under it
   if [ ! -d "$REPO" ] && [ -e "$REPO.new" ]; then echo "a half-made copy is at $REPO.new: paste this into the chat"; return 1; fi
@@ -106,9 +115,10 @@ proof_start() {
   proof_up || die "the proof server didn't start answering on $PORT. Paste this into the chat, with: docker logs --tail 20 $PROOF"
   echo "proof server: answering on 127.0.0.1:$PORT"
 }
-wallet_free() {
-  ! systemctl is-active --quiet nightcast-test-setup || die "the test oracle's setup is still using the same wallet. Wait until it has finished (bash /root/lunaspin-site/test-oracle.sh status)"
-  ! pgrep -f "wallet $WALLET|--wallet=$WALLET" >/dev/null || die "another program is using the paying wallet just now. Try again in a few minutes"
+wallet_free() { ! pgrep -f "wallet $WALLET|--wallet=$WALLET" >/dev/null || die "another program is using its wallet just now. Try again in a few minutes"; }
+payer_free() {
+  ! systemctl is-active --quiet nightcast-test-setup || die "the test oracle's setup is still using the old test wallet. Wait until it has finished (bash /root/lunaspin-site/test-oracle.sh status), or use the faucet: $FAUCET"
+  ! pgrep -f "wallet $PAYER|--wallet=$PAYER" >/dev/null || die "another program is using the old test wallet just now. Try again in a few minutes"
 }
 run_bg() { # run_bg KIND ARGS...: in the background, started again (up to six times) when it stalls
   busy && die "a run is going already. See it with: bash /root/hnet.sh log"
@@ -148,9 +158,27 @@ case "${1:-}" in
   update) is_setup || die "not set up yet"; busy && die "a run is going: wait for it"; update ;;
   proof-start) is_setup || die "not set up yet"; proof_start; free -m | sed -n 1,2p ;;
   proof-stop) docker stop "$PROOF" >/dev/null 2>&1 || true; echo "Its proof server is stopped." ;;
+  wallet)
+    is_setup || die "it isn't set up yet: bash /root/hnet.sh status"
+    if ! has_wallet; then
+      ( umask 077; cd "$REPO" && ./nightcast wallet new --out "$WALLET" > "$DATA/wallet-new.log" 2>&1 ) || die "the wallet couldn't be made. Tell the chat (don't paste $DATA/wallet-new.log: it is private)"
+      chmod 600 "$WALLET" "$DATA/wallet-new.log"
+    fi
+    a=$(address); [[ "$a" == mn_addr_preprod* ]] || die "couldn't work out the wallet's address. Tell the chat"
+    echo "The network test's own wallet (its address; safe to share):"; echo; echo "  $a"; echo
+    if [ -f "$DATA/.wallet-ready" ]; then echo "It is ready. Next: bash /root/hnet.sh deploy"; exit 0; fi
+    if busy; then echo "Its first sync is running. See how far: bash /root/hnet.sh log"; else run_bg sync; fi
+    echo "Now send it test NIGHT: open $FAUCET and paste the address above. The more the better (fees are paid with DUST, which its NIGHT makes over time)."
+    echo "Its first sync takes about an hour, with or without the NIGHT. It is ready when the log ends with: == ended (code 0)" ;;
+  fund)
+    has_wallet || die "make the wallet first: bash /root/hnet.sh wallet"
+    [[ "${2:-500}" =~ ^[1-9][0-9]{0,4}$ ]] || die "how many tNIGHT? For example: bash /root/hnet.sh fund 500"
+    payer_free
+    run_bg fund "${2:-500}" ;;
   deploy)
     is_setup || die "it isn't set up yet: bash /root/hnet.sh status"
     deployed && die "it's deployed already. Next: bash /root/hnet.sh alone"
+    ready
     run_bg deploy ;;
   alone) deployed || die "not deployed yet: bash /root/hnet.sh deploy"
     run_bg do coins:3 register:house open deal seal begin request:alone answer settle claim:house ;;
@@ -166,13 +194,16 @@ case "${1:-}" in
   fg) # what the background unit runs
     chain_env; cd "$REPO"; set -o pipefail
     case "${2:-}" in
+      # Reads the chain from the start, waits for NIGHT to arrive, registers it for DUST and waits for the first DUST.
+      sync) ./nightcast wallet show --network preprod --wallet "$WALLET" --proof-server-port "$PORT" 2>&1 | quiet; touch "$DATA/.wallet-ready" ;;
+      fund) ./nightcast wallet send --network preprod --wallet "$PAYER" --to "$(address)" --amount "$3" --proof-server-port "$PORT" --confirm 2>&1 | quiet ;;
       deploy) node network/threshold/ops/hash-deploy.mjs deploy --wallet "$WALLET" --house "$DATA/house.secret" --proof-server-port "$PORT" \
         --slack "${SLACK:-120}" --deal "${DEAL:-600}" --step "${STEP:-900}" --answer "${ANSWER:-600}" --epoch "${EPOCH:-7200}" 2>&1 | quiet ;;
       do) node network/threshold/ops/hash-ops.mjs do --wallet "$WALLET" --dir "$DATA" --log "$DATA/proofs.jsonl" --proof-server-port "$PORT" --proof-container "$PROOF" "${@:3}" 2>&1 | quiet ;;
-      *) die "fg deploy | fg do <action> ..." ;;
+      *) die "fg sync | fg fund <n> | fg deploy | fg do <action> ..." ;;
     esac ;;
   log)
     if busy; then say "A run is going"; else say "Nothing is running"; fi
     if [ -f "$RUNLOG" ]; then tail -n "${2:-30}" "$RUNLOG" | cut -c1-400; else echo "no run has been started yet"; fi ;;
-  *) sed -n 2,15p "$0"; exit 2 ;;
+  *) sed -n 2,18p "$0"; exit 2 ;;
 esac
