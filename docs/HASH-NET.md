@@ -2,7 +2,8 @@
 
 The threshold network rebuilt from SHA-256 alone, starting on Preprod with one house operator and growing as
 others join (Jack, 28 Dec 2026). It takes the place of moving the curve-based network
-([THRESHOLD.md](THRESHOLD.md)) to Preprod. **Stage 1 is a draft: not reviewed, not deployed.**
+([THRESHOLD.md](THRESHOLD.md)) to Preprod. **Stage 1 compiles with its keys and passes
+its in-memory check. It hasn't been reviewed or deployed, and has never been proved on a real network.**
 
 - Contract: [`network/threshold/src/hash-net.compact`](../network/threshold/src/hash-net.compact) (Compact 0.36, ledger 9).
 - Check: `bash network/threshold/check/run-hash-net.sh`. CI: `hash-net.yml`.
@@ -21,6 +22,22 @@ others join (Jack, 28 Dec 2026). It takes the place of moving the curve-based ne
 One seat never works out a value once two others have joined. With the house alone, the house knows every value
 as soon as it is asked for: that is one operator, the same trust as Nightcast PQ today, and should be described so.
 
+## Joining
+
+- **Anyone can register, with a bond.** Nobody is asked, nobody can refuse them, and there is no limit to how many
+  join (Jack, 28 Dec 2026). A committee has at most five seats, which go round all the operators in turn.
+- **The house can come back.** Its reserved seat is gone for good once it retires. Its operator can then leave, sit
+  out an epoch and register again like anyone else.
+- **If too many leave** after the house has retired, no new committee can form with fewer than three operators. The last
+  one keeps answering while enough of its seats do, and newcomers can register at any time.
+- **The practice run is the software's, not the contract's.** The contract checks the bond, and afterwards the answers.
+
+**What this doesn't give yet.** The contract can't tell one person with five operators from five people. On Preprod the
+bond is free test tokens, so one person could hold most of a committee: enough to know its values early or stop them,
+and to make the house retire at once. They still couldn't choose a value. So with open joining as it is, the network is
+**for testing only**, whatever its size. Before real value, joining needs something hard to repeat: the plan is a Cardano
+stake pool behind each operator (minted blocks, at least six months old), as the curve-based network has.
+
 ## What changed from the curve-based network
 
 - **One house operator, not four,** and one group. More groups come later, because committees above 5 need too many subkeys.
@@ -37,9 +54,9 @@ signatures. So "hash-based" is right for the network, and "post-quantum" is not 
 
 ## Open points
 
-1. **How anyone joins.** Stage 1: the house invites an operator's id, which then registers itself. Nobody can invite once
-   the house has retired. Before Mainnet this needs an open rule, such as the curve-based network's stake pool links.
+1. **One person, several operators** (above). The stake pool rule has to be in the contract that carries real value.
 2. **The operator software:** sending parts under ML-KEM, checking them, complaining, sealing, answering.
-3. **Proof times,** above all `answer` and `deal` (six subkeys each) on an ordinary machine.
+3. **Proof times,** above all `answer` and `deal` (six subkeys each) on an ordinary machine. Prover keys: `answer` and
+   `deal` 90.2 MB, `seal` 45.1 MB, `request`, `answerAlone` and `finalise` 22.6 MB, the rest 11.3 MB or less.
 4. **A seat left out of its committee** still counts as silent for its requests, so it loses bond when one is void.
 5. **A cryptographer's review** ([#15](https://github.com/LearnMidnight/Nightcast/issues/15)), above all of the parts-and-complaints setup.

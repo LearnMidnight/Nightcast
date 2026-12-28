@@ -74,7 +74,7 @@ const save = () => ({ data: state.data, balance, paidOut: new Map(paidOut), now 
 const back = (s) => { state.data = s.data; balance = s.balance; paidOut = s.paidOut; now = s.now; };
 
 const register = (o, n = 12n) => call('register', [{ bytes: o.payout }, new Uint8Array(32).fill(7), n], o);
-const join = async (name) => { const o = operator(name); everyone.set(hex(o.id), o); await call('invite', [o.id, true], house); await register(o); return o; };
+const join = async (name) => { const o = operator(name); everyone.set(hex(o.id), o); await register(o); return o; };
 /** Open an epoch and take it to serving. `silent` seats don't deal. */
 const setUp = async ({ silent = [] } = {}) => {
   const e = await call('openEpoch', [at()]);
@@ -93,7 +93,6 @@ try {
 
   // ---- the house alone
   await fails(call('openEpoch', [at()]), /too few operators/, 'no committee before the house registers');
-  await fails(register(operator('stranger')), /isn't invited/, 'nobody registers without an invitation');
   await fails(register(house, 9n), /below the minimum/, 'the bond has a minimum');
   await register(house); money('the house registers');
   await fails(ask(), /no committee is serving/, 'no request before a committee serves');
@@ -131,8 +130,8 @@ try {
   await fails(call('standDown', [house.id, at()]), /fit to serve/, 'a fit operator is not stood down');
 
   // ---- others join, and the committee grows
-  await fails(call('invite', [bytes(), true], operator('stranger')), /only the house/, 'only the house invites');
   const a = await join('a');
+  await fails(register(a), /already registered/, 'an operator registers once');
   await setUp(); ok(committee(L().current).n === 1n, 'with one other operator the house still serves alone');
   const sizes = [['b', 3n, 2n, 3n], ['c', 4n, 3n, 6n], ['d', 5n, 3n, 10n]];
   for (const [name, n, t, m] of sizes) {
@@ -208,9 +207,7 @@ try {
   ok(L().count === 5n, 'five independents');
   const g = await setUp();
   ok(committee(g).n === 5n && !committee(g).houseSeat && L().houseRetired && !L().houseActive, 'a committee with no house seat serves, and the house has retired');
-  await fails(call('invite', [bytes(), true], house), /has retired/, 'the house can invite nobody now');
   now += Number(EPOCH) + 1;
-  await fails(register(house, 12n), /isn't invited/, 'and cannot come back');
   const last = await ask(); await answer(g, last, [1, 3, 5]); ok(hex(await call('finalise', [last])) === hex(expected(g, last)), 'the network answers without it');
   now += Number(ANSWER); await call('settle', [last]); money('the last request');
   const leaver = seatOf(g, 1);
@@ -223,5 +220,43 @@ try {
   const all = L().bonds.lookup(leaver.id).read(), was = paid(leaver.payout);
   await call('withdraw', [all], leaver); money('a withdrawal');
   ok(paid(leaver.payout) === was + all * SLOT, 'then it is paid back in full');
+
+  // ---- the house comes back as an ordinary operator, and there is no limit to how many join
+  await fails(register(house), /already registered/, 'the retired house leaves before it can come back');
+  await call('leave', [at()], house);
+  ok(L().count === 4n && !L().placeOf.member(house.id), 'its leaving takes nobody else out of the turns');
+  await fails(register(house), /sits out/, 'it sits out like anyone else');
+  now += Number(EPOCH);
+  const oldBond = L().bonds.lookup(house.id).read();
+  await call('withdraw', [oldBond], house); money('the house takes its bond back');
+  await register(house); money('the house registers as an ordinary operator');
+  ok(L().count === 5n && L().placeOf.member(house.id) && L().houseRetired && !L().houseActive, 'the house comes back with a place in the turns and no seat of its own');
+  for (let k = 0; k < 7; k++) await join(`more-${k}`);
+  ok(L().count === 12n, 'twelve operators, none invited');
+  const served = new Set(), houseSeats = [];
+  for (let k = 0; k < 5; k++) {
+    now += Number(EPOCH);
+    const q = await setUp();
+    if (committee(q).houseSeat || committee(q).n !== 5n) throw new Error('FAILED: a reserved seat came back');
+    if (new Set(seats(q).map((j) => seatOf(q, j).name)).size !== 5) throw new Error('FAILED: an operator has two seats');
+    for (const j of seats(q)) { served.add(seatOf(q, j).name); if (seatOf(q, j) === house) houseSeats.push([q, j]); }
+    const id = await ask(), want = hex(expected(q, id));
+    await answer(q, id, seats(q)); if (hex(await call('finalise', [id])) !== want) throw new Error('FAILED: another value');
+    now += Number(ANSWER); await call('settle', [id]);
+  }
+  ok(served.size === 12, 'within five committees every operator has had a seat');
+  ok(houseSeats.length > 0 && houseSeats.length < 5, 'the house among them, in its turn');
+  money('the turns');
+  // Everyone but two goes: no committee can form, and newcomers bring the network back.
+  now += Number(EPOCH);
+  const all12 = [...everyone.values()].filter((o) => L().operators.member(o.id) && L().operators.lookup(o.id).active);
+  for (const o of all12.slice(0, all12.length - 2)) await call('leave', [at()], o);
+  await fails(call('openEpoch', [at()]), /too few operators/, 'two operators are too few without a house');
+  const keep = await ask(); await answer(L().current, keep, [1, 2, 3]);
+  ok(hex(await call('finalise', [keep])) === hex(expected(L().current, keep)), 'the last committee still answers');
+  now += Number(ANSWER); await call('settle', [keep]);
+  await join('newcomer');
+  const w = await setUp(); ok(committee(w).n === 3n && committee(w).t === 2n && !committee(w).houseSeat, 'one newcomer makes it 2 of 3 and the network carries on');
+  money('the network comes back');
   console.log(`${checks} checks passed`);
 } catch (e) { console.error(`after ${checks} checks: ${e?.stack ?? e}`); process.exit(1); }

@@ -27,9 +27,13 @@
 //   money       The fee is shared by the seats that answered in time. If fewer than t did, the
 //               request is void: the fee goes back and each silent seat loses bond. A void request
 //               keeps its value: silence buys no second roll. Bond taken stays in the contract.
-//   joining     The house invites an operator's id; the operator registers itself, with a bond. The
-//               house can't remove anyone: only missing answers, a failed setup or a small bond can.
-//               How anyone joins once the house has retired is an open point (docs/HASH-NET.md).
+//   joining     Anyone registers, with a bond, and there is no limit to how many: seats go round in
+//               turn. Nobody is asked and nobody can remove an operator: only missing answers, a
+//               failed setup or a small bond can. Nothing here stops one person running several
+//               operators, so until joining costs something hard to repeat (docs/HASH-NET.md) this is
+//               for test values only.
+//   the house   Once retired it never gets its reserved seat back. Its operator can leave and then
+//               register again like anyone else, taking turns.
 //
 // Nobody can change this contract once it is deployed.
 
@@ -92,7 +96,6 @@ struct IdPreimage {
 export sealed ledger house: Bytes<32>;
 export ledger houseActive: Boolean;
 export ledger houseRetired: Boolean;
-export ledger invited: Map<Bytes<32>, Boolean>;
 export ledger operators: Map<Bytes<32>, Operator>;
 // Bonds, in slots.
 export ledger bonds: Map<Bytes<32>, Counter>;
@@ -378,21 +381,13 @@ circuit leavePlaces(id: Bytes<32>): [] {
 
 // ------------------------------------------------------------------ operators
 
-// The house lets an operator register (or takes that back, before it has).
-export circuit invite(id: Bytes<32>, yes: Boolean): [] {
-  assert(me() == house, "only the house invites");
-  assert(!houseRetired, "the house has retired");
-  const who = disclose(id);
-  assert(who != house && who != default<Bytes<32>>, "not an operator the house can invite");
-  invited.insert(who, disclose(yes));
-}
-
+// Anyone registers, or registers again after leaving. The house has its own seat until it retires;
+// after that it registers as an ordinary operator, with a place in the turns.
 export circuit register(payout: UserAddress, box: Bytes<32>, bondSlots: Uint<16>): [] {
   const id = me();
   const n = disclose(bondSlots);
-  const isHouse = id == house;
+  const isHouse = id == house && !houseRetired;
   assert(!forming(), "nobody joins while a committee is being set up");
-  assert(isHouse ? !houseRetired : (invited.member(id) && invited.lookup(id)), "this operator isn't invited");
   if (operators.member(id)) {
     const was = operators.lookup(id);
     assert(!was.active, "already registered");
@@ -427,10 +422,10 @@ export circuit topUp(operator: Bytes<32>, bondSlots: Uint<16>): [] {
 
 circuit retireOperator(id: Bytes<32>, o: Operator, at: Uint<64>): [] {
   operators.insert(id, Operator { ...o, active: false, leftTime: at });
-  if (id == house) {
-    houseActive = false;
-  } else {
+  if (placeOf.member(id)) {
     leavePlaces(id);
+  } else {
+    houseActive = false;
   }
 }
 
