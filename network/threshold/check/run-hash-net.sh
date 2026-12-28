@@ -20,3 +20,5 @@ if [ -d out-hash-net/keys ]; then
 fi
 [ -d ../../node_modules/@midnight-ntwrk/compact-runtime ] || { echo "run npm install in network/ first" >&2; exit 1; }
 node hash-net-check.mjs
+# The scripts' own functions (ops/hash-lib.mjs: parts, subkeys, private states) against the same compiled contract.
+node ../ops/hash-lib.check.mjs

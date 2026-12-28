@@ -10,6 +10,7 @@ on:
       - 'network/threshold/src/hash-net.compact'
       - 'network/threshold/check/run-hash-net.sh'
       - 'network/threshold/check/hash-net-check.mjs'
+      - 'network/threshold/ops/hash-*.mjs'
       - '.github/workflows/hash-net.yml'
   workflow_dispatch:
 
