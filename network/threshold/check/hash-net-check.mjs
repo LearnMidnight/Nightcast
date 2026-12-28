@@ -65,7 +65,7 @@ const partsFor = (e, s) => table(L().holders, committee(e).n, s).map((h) => (tak
 const subkeyFor = (e, s) => F.subkeyOf(SELF, e, s, partsFor(e, s));
 const expected = (e, id) => F.valueOf(id, Array.from({ length: 10 }, (_, s) => (s < Number(committee(e).m) ? F.outputOf(subkeyFor(e, u(s)), id) : ZERO)));
 const money = (what) => {
-  let bonds = 0n; for (const [, c] of L().bonds) bonds += c.read();
+  let bonds = 0n; for (const o of everyone.values()) if (L().bonds.member(o.id)) bonds += L().bonds.lookup(o.id).read();
   let earned = 0n; for (const [, a] of L().earned) earned += a;
   let fees = 0n; for (const [, r] of L().requests) fees += r.fee;
   if (balance !== (bonds + L().forfeited) * SLOT + earned + fees + L().dust) throw new Error(`FAILED: the money adds up after ${what}`);
