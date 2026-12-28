@@ -19,7 +19,7 @@ const keys = new Map([[hex(house.id), house]]);
 const contract = new T.Contract(hashWitnesses);
 const address = rt.sampleContractAddress();
 const EPOCH = 7200n, DEAL = 600n, STEP = 600n, ANSWER = 600n;
-let state = contract.initialState(rt.createConstructorContext({}, COIN), house.id, 60n, EPOCH, DEAL, STEP, ANSWER, 1_000_000n, 500_000n, 10n, 2n, 1n, 3n, 4n).currentContractState;
+let state = (await contract.initialState(rt.createConstructorContext({}, COIN), house.id, 60n, EPOCH, DEAL, STEP, ANSWER, 1_000_000n, 500_000n, 10n, 2n, 1n, 3n, 4n)).currentContractState;
 let balance = 0n;
 const L = () => T.ledger(state.data);
 const total = (m) => { let t = 0n; for (const [k, v] of m ?? []) if (k.tag === 'unshielded' && k.raw === NATIVE) t += BigInt(v); return t; };
