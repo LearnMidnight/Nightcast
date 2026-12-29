@@ -185,11 +185,13 @@ case "${1:-}" in
   join) deployed || die "not deployed yet"
     [[ "${2:-}" =~ ^[1-4]$ ]] || die "say how many: bash /root/hnet.sh join 2"
     a=(); for i in $(seq 1 "$2"); do a+=("register:op-$i"); done
-    run_bg do "${a[@]}" ;;
-  epoch) deployed || die "not deployed yet"; run_bg do open deal seal begin ;;
+    run_bg do coins:8 spends:6 "${a[@]}" ;;
+  # More DUST coins pay each fee here than for the house alone: a bigger transaction is allowed more time to be
+  # checked (ledger 9), and opening a committee came within 0.1 ms of its allowance with three (29 Dec 2026).
+  epoch) deployed || die "not deployed yet"; run_bg do coins:8 spends:8 open spends:6 deal seal begin ;;
   ask) deployed || die "not deployed yet"
     [[ "${2:-test}" =~ ^[a-z0-9-]{1,24}$ ]] || die "a tag is lowercase letters, digits and dashes"
-    run_bg do "request:${2:-test}" answer finalise settle ;;
+    run_bg do coins:8 spends:6 "request:${2:-test}" answer finalise settle ;;
   do) deployed || die "not deployed yet"; [ $# -gt 1 ] || die "which actions?"; run_bg do "${@:2}" ;;
   fg) # what the background unit runs
     chain_env; cd "$REPO"; set -o pipefail
