@@ -136,9 +136,25 @@ answers it in one call, and after the deadline the request is settled and the ho
 - Paid: the fee shared by the two seats that answered. op-2 "missed 1 in epoch 2"; no bond was taken, because the request was answered.
 - Afterwards: bonds 12 / 12 / 12 slots; earned and not yet claimed: house 0.416666, op-1 0.416666, op-2 0.166666 tNIGHT.
 
+### 1.6 Request 3: only one of the three answers (09:35 to 09:48) — passed
+
+`hnet.sh do spends:6 request:one answer:house settle claim:house claim:op-1 claim:op-2`. Two are needed, so the request must come out void.
+
+| Call | Proof | In all | Priced / allowed | Transaction |
+|---|---|---|---|---|
+| request "one" | 10.9 s | 41 s | 37.1 / 51.4 | `008dd772909c14804a046585a754db296563cdc69e2a675b7bd81b3921bebea3b4` |
+| answer (house, seat 3) | 41.2 s | 82 s | 38.0 / 50.8 | `0084e5e9e1dc3819c37a5e90e48724c093b9f33daea3880b246593973492854559` |
+| settle | 1.9 s | 50 s | 45.5 / 49.8 | `00d6a307aca255c723074c052d5f5c525023c54b292a66ecdd2fb22ffda7fcd74a` |
+| claim (house, 0.416666 tNIGHT) | 6.7 s | 41 s | 29.5 / 50.0 | `0081eeacadc9ed68d46d23233046e0ef8951f2d9ecb1cc73ef246cf2265ca8cdd8` |
+| claim (op-1), claim (op-2) | | | | to be added from the log |
+
+- **Request 3** `ae9b3972bd5aa337ab033cebb61e3aaa31f6ae45163ad940871ead63b0aed30c`: no value (one answer is not enough to make one, which is the point).
+- **Void:** "1 of 3 answered in time and 2 are needed; its fee went back."
+- **Fines:** op-1's bond 12 -> 11 slots (missed 1 in epoch 2); op-2's 12 -> 11 (missed 2 in epoch 2); the house's untouched.
+- `settle` did 177 ledger steps here (20.6 ms), against 129 when it paid two seats.
+
 ### Not yet tried on this deployment
 
-- A request too few seats answer (void: the fee goes back, the silent seats lose bond), and `claim` by the others.
 - A complaint and a revealed part (`complain`, `revealPart`); a seat that takes no part in a setup; a setup that fails (`fail`).
 - `leave`, `standDown`, `topUp`, `withdraw`; a request from another contract (`requestFor`, `valueFor`).
 - Committees of 4 and 5, the turns, and the house retiring and coming back as an ordinary operator.
