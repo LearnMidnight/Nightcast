@@ -165,6 +165,11 @@ if (mode === 'keys') {
       } else if (verb === 'open') {
         const lb = await read();
         if (lb.opened > 0n && lb.committees.lookup(lb.opened).phase === T.Phase.forming) { say(`epoch ${lb.opened} is already being set up: going on with it`); continue; }
+        // The contract keeps the serving committee for its whole epoch: wait for that, don't ask early.
+        if (lb.current > 0n) {
+          const over = Number(lb.committees.lookup(lb.current).since + lb.epochSecs);
+          if (Date.now() < over * 1000) { say(`waiting until epoch ${lb.current} is over, ${clock(over)} (${Math.ceil((over * 1000 - Date.now()) / 60_000)} minutes)`); await waitUntil(over * 1000 + 5_000); }
+        }
         await call('openEpoch', 'openEpoch', async () => (await anyone()).callTx.openEpoch(stamp(lead)));
         await shown((x) => x.opened > lb.opened, 'the new epoch');
         const l = await read();
