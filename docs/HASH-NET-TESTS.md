@@ -174,11 +174,26 @@ the last seat. Ten subkeys, each held by three seats.
 - op-1 and op-2 sat again with bonds of 11 slots and one and two misses behind them: within what is allowed.
 - Proof server memory: up to 3.8 GiB.
 
+### 1.8 Request 4: the committee of five (about 11:38 to 11:50) — passed
+
+`hnet.sh ask`. All five seats answered, one after another from one machine, and all inside the 10 minutes.
+
+| Call | Proof | In all | Priced / allowed | Transaction |
+|---|---|---|---|---|
+| request "test", answer × 5 | | | | not copied from the log |
+| finalise (10 outputs) | 21.2 s | 69 s | 42.0 / 51.4 | `00d75e35427223610b39c4f2194079de0b8479501aa1ffbba396df96675ff0b78f` |
+| settle | 3.6 s | 55 s | 46.9 / 49.3 | `00a76cc6869c177e302ff8520ccdba8f4b79ab6820864cc7170d94b4a36e47ad42` |
+
+- **Request 4** `a3f418afd316…`, to be answered by 11:48:50.
+- **Value** `31d915ffc154c1d92831e6ff8194c8ec316487529b14611390339671c00dd8db`: the same as the one worked out off chain from all ten subkeys.
+- Paid: the fee shared by the five seats, 0.1 tNIGHT each. No misses, no bond taken.
+- `finalise` with ten outputs: 108 ledger steps (19.8 ms), against 46 (8.4 ms) with three.
+
 ### Not yet tried on this deployment
 
 - A complaint and a revealed part (`complain`, `revealPart`); a seat that takes no part in a setup; a setup that fails (`fail`).
 - `leave`, `standDown`, `topUp`, `withdraw`; a request from another contract (`requestFor`, `valueFor`).
-- A request to the committee of five (next), a committee of 4, and the house retiring and coming back as an ordinary operator (it takes a fifth operator besides the house).
+- Three of the five answering alone; a committee of 4; and the house retiring and coming back as an ordinary operator (it takes a fifth operator besides the house).
 
 ### Findings
 
