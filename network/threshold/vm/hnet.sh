@@ -186,10 +186,9 @@ case "${1:-}" in
     [[ "${2:-}" =~ ^[1-4]$ ]] || die "say how many: bash /root/hnet.sh join 2"
     a=(); for i in $(seq 1 "$2"); do a+=("register:op-$i"); done
     run_bg do spends:6 "${a[@]}" ;;
-  # More DUST coins pay each fee here than for the house alone: a bigger transaction is allowed more time to be
-  # checked (ledger 9), and opening a committee came within 0.1 ms of its allowance with three (29 Dec 2026).
-  # Six, one for each of the wallet's six NIGHT UTXOs. No more splitting: with equal UTXOs a split spends as many
-  # as it makes, never reaches eight, and each try burnt about 200 DUST.
+  # Each fee is paid with six DUST coins, one for each of the wallet's six NIGHT UTXOs: a bigger transaction is
+  # allowed more time to be dismissed (ledger 9), and three were enough for the house alone. No splitting: with
+  # equal UTXOs a split spends as many as it makes, never reaches eight, and each try burnt about 200 DUST.
   epoch) deployed || die "not deployed yet"; run_bg do spends:6 open deal seal begin ;;
   ask) deployed || die "not deployed yet"
     [[ "${2:-test}" =~ ^[a-z0-9-]{1,24}$ ]] || die "a tag is lowercase letters, digits and dashes"

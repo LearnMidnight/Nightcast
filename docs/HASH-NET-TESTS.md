@@ -31,9 +31,12 @@ proof, time it, and check every value. It is not the network other operators wil
 | Machine | 8 cores; its own proof server (6 cores, 8 GB limit) |
 
 In the tables, "proof" is the call's own proof and "in all" is from starting the call to seeing it on
-chain (the fee's proof and the wait for a block add about 35 s). "Priced / allowed" is the script's
-figure for the time the ledger charges the transaction against the time it allows (ledger 9's time
-to dismiss), in ms.
+chain (the fee's proof and the wait for a block add about 35 s). "Priced / allowed" are two different
+measures, in ms, shown side by side: the whole time the ledger charges the transaction for, and the
+time ledger 9 allows for *dismissing* it (2 microseconds a byte), which covers checking its proofs
+and the part of the call that runs before the fee is taken, not the rest. So "priced" may be the
+larger. The ledger's own check of the time to dismiss, as the node makes it, **passed for every call
+below**.
 
 ### 1.0 Deploy and lock (00:04 to 00:06) — passed, first attempt
 
@@ -138,11 +141,11 @@ answers it in one call, and after the deadline the request is settled and the ho
 - A request too few seats answer (void: the fee goes back, the silent seats lose bond), and `claim` by the others.
 - A complaint and a revealed part (`complain`, `revealPart`); a seat that takes no part in a setup; a setup that fails (`fail`).
 - `leave`, `standDown`, `topUp`, `withdraw`; a request from another contract (`requestFor`, `valueFor`).
-- Committees of 4 and 5, the turns, and the house retiring and coming back as an ordinary operator: see finding 1.
+- Committees of 4 and 5, the turns, and the house retiring and coming back as an ordinary operator.
 
 ### Findings
 
-1. **`openEpoch` is too heavy.** For the house alone it did 115 ledger steps (14.8 ms) and was priced at 30.13 ms against 30.2 allowed, with three DUST spends. For three seats: 222 steps (29.9 ms), priced 53.2 ms against 50.0 allowed with six spends. It landed all the same, so the script's "priced" figure is not exactly what the node charges; but five seats would do more again. **The seating has to be made lighter before a committee of five, and in the contract for the open test** (for example a call per seat). A contract change means a new deployment.
+1. **`openEpoch` grows with the seats, and that has not been a problem.** The house alone: 115 ledger steps (14.8 ms). Three seats: 222 steps (29.9 ms), about 53 steps a seat. *Corrected 29 Dec:* this was first written up as "too heavy: priced 53.2 ms against 50.0 allowed". Those are different measures (see the note above the tables): all of `openEpoch`'s steps run after the fee is taken, so they don't count towards the time to dismiss, and the ledger's own check passed. What limits it is a block's budget, which a call of this size is far inside. **To confirm: a committee of five on this deployment** (about 330 steps).
 2. **Each extra DUST spend** adds about 3,080 bytes to a transaction (6.2 ms more allowed) and about 2.65 ms of cost, so it widens the margin by about 3.5 ms.
 3. **Speed.** The house alone: about 50 s from request to value. A committee, each seat on its own machine: roughly 3 minutes, of which about a minute is `finalise` as a separate transaction. To shorten: let the answer that completes the set finalise in the same call.
 4. **Proof times** on 6 cores: `deal` 45 to 71 s, `answer` 37 to 57 s, `seal` 33 s, `request` 10 to 21 s, `register` 5 to 16 s, `answerAlone` 13 s, `finalise` 14 s, `openEpoch`, `begin` and `settle` 2 to 4 s.
