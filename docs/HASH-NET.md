@@ -50,6 +50,8 @@ stake pool behind each operator (minted blocks, at least six months old), as the
 
 ## The first test on a real network
 
+**Every test run, with its transactions, times and findings: [HASH-NET-TESTS.md](HASH-NET-TESTS.md).**
+
 With every operator's key in one place, to prove each call and time its proof before anyone else joins:
 `network/threshold/ops/hash-ops.mjs` (each call, and a check of every value against the one worked out from all the
 subkeys), `hash-deploy.mjs` (deploy in steps, lock, check), and on the VM `network/threshold/vm/hnet.sh`
