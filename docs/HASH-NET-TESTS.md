@@ -69,7 +69,7 @@ answers it in one call, and after the deadline the request is settled and the ho
 - Fees: about 0.46 DUST a call with three DUST coins; the request 2.22 DUST. Proof server memory: up to 1.8 GiB.
 - **Went wrong:** the run's closing status failed (`l.open.read is not a function`: a script bug, after every call had worked). Fixed in `df3eea4`.
 
-### 1.2 Two operators join (01:03 to 01:04) — passed, at the third try
+### 1.2 Two operators join (01:03 to 01:04) — passed, at the second try
 
 `hnet.sh join 2`.
 
@@ -80,7 +80,7 @@ answers it in one call, and after the deadline the request is settled and the ho
 
 - Anyone registers: nobody invited them. They have places 1 and 2 in the turns and count from the next committee.
 - From here each fee is paid with six DUST coins (see finding 1).
-- **Went wrong, twice (the script, not the contract):** before registering, the script tried to split the wallet's NIGHT into eight UTXOs so as to pay with eight DUST coins. With equal UTXOs a split spends as many as it makes: it never reached eight, gave up after 10 minutes, and each try burnt about 200 DUST. The wallet keeps six UTXOs; the scripts now pay with six coins and never split (`848332c`).
+- **Went wrong first (the script, not the contract), at 00:50, and again at 01:29 when starting 1.3:** before its calls, the script tried to split the wallet's NIGHT into eight UTXOs so as to pay with eight DUST coins. With equal UTXOs a split spends as many as it makes: it never reached eight, gave up after 10 minutes, and each try burnt about 200 DUST. The wallet keeps six UTXOs; the scripts now pay with six coins and never split (`848332c`).
 
 ### 1.3 Epoch 2: the first 2 of 3 (03:38 to 04:24) — passed
 
@@ -95,7 +95,7 @@ answers it in one call, and after the deadline the request is settled and the ho
 | seal × 3, begin | | | | not copied from the log (the chain shows 3 subkeys sealed and the committee serving) |
 
 - Opened 03:38:24; dealing done by 03:43; nobody complained; settled at 04:18:52; sealed and **serving since 04:24:07.**
-- **Went wrong first:** `openEpoch` was asked for at 01:27, before epoch 1's two hours were over, and the contract refused it ("the serving committee's epoch isn't over"). Nothing was sent. The script now waits (`95af067`).
+- **Went wrong first, twice:** about 01:25 `openEpoch` was asked for before epoch 1's two hours were over, and the contract refused it ("the serving committee's epoch isn't over"); nothing was sent, and the script now waits (`95af067`). At 01:29 the run stopped at the NIGHT split described under 1.2, before it reached the contract.
 
 ### 1.4 Request 1: all three seats answer (05:05 to 05:18) — passed
 
