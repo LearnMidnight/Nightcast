@@ -74,7 +74,7 @@ const status = (l, address, names = new Map()) => {
       say(`    seat ${seat}: ${name(id)}${l.dealt.member(sk) ? (takesPart(l, e, seat) ? '  dealt' : '  dealt, a complaint open') : '  not dealt'}${m ? `  missed ${m}` : ''}`);
     }
   }
-  say(`requests made: ${l.nextRequest}; open now: ${l.open.read()}; forfeited bond: ${l.forfeited} slots`);
+  say(`requests made: ${l.nextRequest}; open now: ${l.open}; forfeited bond: ${l.forfeited} slots`);
   for (const [id, q] of [...l.requests].sort((a, b) => Number(b[1].number - a[1].number)).slice(0, 3)) {
     say(`  request ${q.number} (${short(id)}), epoch ${q.epoch}: ${q.done ? `value ${hex(q.value)}` : 'no value yet'}; ${q.settled ? (q.voided ? 'void' : 'paid') : `to be answered by ${clock(q.deadline)}`}`);
   }
