@@ -153,15 +153,36 @@ answers it in one call, and after the deadline the request is settled and the ho
 - **Fines:** op-1's bond 12 -> 11 slots (missed 1 in epoch 2); op-2's 12 -> 11 (missed 2 in epoch 2); the house's untouched.
 - `settle` did 177 ledger steps here (20.6 ms), against 129 when it paid two seats.
 
+### 1.7 Two more join, and epoch 3: the first 3 of 5 (09:53 to 10:52) — passed
+
+`hnet.sh join 4` (op-3 and op-4 register, 12 slots each; places 3 and 4), then `hnet.sh epoch`. Seats in
+order: op-3, op-4, op-1, op-2, house: the turns went on from where epoch 2 left them, and the house has
+the last seat. Ten subkeys, each held by three seats.
+
+| Call | Proof | In all | Priced / allowed | Transaction |
+|---|---|---|---|---|
+| openEpoch (5 seats) | 6.3 s | 44 s | 70.2 / 51.9 | `00d141e0d76f94e2c8ac3a94065535691010e6c534bf12f4860b3258b3bda6c71f` |
+| deal (op-3, seat 1) | 59.8 s | 104 s | 32.4 / 50.3 | `0034ef26235b718cb4e55628631f37932ceb471ccdb2d360dcfd09d1692fea8aef` |
+| deal (op-4, seat 2) | 47.8 s | 95 s | 32.9 / 50.3 | `00ff5baaad6aca884fa0930c1e9de855be7610173e1a2e7c7deb792885892bc2f1` |
+| deal (op-1, seat 3) | 44.0 s | 88 s | 33.6 / 50.3 | `00bb1cfa746dcf96221d54b9189b89d0a70c412ce9a13fe0fe200621a1bc2d6b19` |
+| deal (op-2, seat 4) | 50.2 s | 101 s | 33.8 / 50.3 | `008e95f3baaa62627e7d88c789020d78e32be82e98f16682433995e02b55d4ea1e` |
+| deal (house, seat 5) | 42.5 s | 84 s | 33.9 / 50.3 | `0062cc876cdb2eb0691285b360c251779f5b99c2df09f78133aa7970b9ec6d4d02` |
+| register × 2, seal × 10, begin | | | | not copied from the log (the chain shows 10 subkeys sealed and the committee serving) |
+
+- Opened 09:59:43, dealing until 10:10:00: all five seats dealt from one machine by 10:07:44. Settled 10:40:00; ten subkeys sealed in about 12 minutes; **serving since 10:52:38.**
+- **`openEpoch` with five seats: 336 ledger steps (46.9 ms), and the ledger's own check passed.** This confirms finding 1 as corrected: opening a committee of five is not too heavy.
+- op-1 and op-2 sat again with bonds of 11 slots and one and two misses behind them: within what is allowed.
+- Proof server memory: up to 3.8 GiB.
+
 ### Not yet tried on this deployment
 
 - A complaint and a revealed part (`complain`, `revealPart`); a seat that takes no part in a setup; a setup that fails (`fail`).
 - `leave`, `standDown`, `topUp`, `withdraw`; a request from another contract (`requestFor`, `valueFor`).
-- Committees of 4 and 5, the turns, and the house retiring and coming back as an ordinary operator.
+- A request to the committee of five (next), a committee of 4, and the house retiring and coming back as an ordinary operator (it takes a fifth operator besides the house).
 
 ### Findings
 
-1. **`openEpoch` grows with the seats, and that has not been a problem.** The house alone: 115 ledger steps (14.8 ms). Three seats: 222 steps (29.9 ms), about 53 steps a seat. *Corrected 29 Dec:* this was first written up as "too heavy: priced 53.2 ms against 50.0 allowed". Those are different measures (see the note above the tables): all of `openEpoch`'s steps run after the fee is taken, so they don't count towards the time to dismiss, and the ledger's own check passed. What limits it is a block's budget, which a call of this size is far inside. **To confirm: a committee of five on this deployment** (about 330 steps).
+1. **`openEpoch` grows with the seats, and that has not been a problem.** The house alone: 115 ledger steps (14.8 ms). Three seats: 222 steps (29.9 ms), about 53 steps a seat. *Corrected 29 Dec:* this was first written up as "too heavy: priced 53.2 ms against 50.0 allowed". Those are different measures (see the note above the tables): all of `openEpoch`'s steps run after the fee is taken, so they don't count towards the time to dismiss, and the ledger's own check passed. What limits it is a block's budget, which a call of this size is far inside. **Confirmed with a committee of five (1.7): 336 steps, passed.**
 2. **Each extra DUST spend** adds about 3,080 bytes to a transaction (6.2 ms more allowed) and about 2.65 ms of cost, so it widens the margin by about 3.5 ms.
 3. **Speed.** The house alone: about 50 s from request to value. A committee, each seat on its own machine: roughly 3 minutes, of which about a minute is `finalise` as a separate transaction. To shorten: let the answer that completes the set finalise in the same call.
 4. **Proof times** on 6 cores: `deal` 45 to 71 s, `answer` 37 to 57 s, `seal` 33 s, `request` 10 to 21 s, `register` 5 to 16 s, `answerAlone` 13 s, `finalise` 14 s, `openEpoch`, `begin` and `settle` 2 to 4 s.
