@@ -78,8 +78,26 @@ const rpc = async (url: string, method: string, params: unknown[], ms: number): 
   return body.result;
 };
 
-const encoderFromMetadata = async (url: string): Promise<Encoder> => {
-  const api = await ApiPromise.create({ provider: new HttpProvider(url), noInitWarn: true, throwOnConnect: true });
+/**
+ * polkadot-js's HttpProvider, with every call made by `rpc` above (the process's own fetch, no headers of its own).
+ * On 31 Dec 2026 the plain HttpProvider failed every call inside the LunaSpin request service ("fetch failed",
+ * at once, for both addresses) while `rpc` reached the same nodes, so the encoder could never be built and no
+ * transaction was sent.
+ */
+class RpcProvider extends HttpProvider {
+  constructor(
+    private readonly url: string,
+    private readonly ms: number,
+  ) {
+    super(url);
+  }
+  override async send<T = unknown>(method: string, params: unknown[]): Promise<T> {
+    return (await rpc(this.url, method, params, this.ms)) as T;
+  }
+}
+
+export const encoderFromMetadata = async (url: string, ms = 30_000): Promise<Encoder> => {
+  const api = await ApiPromise.create({ provider: new RpcProvider(url, ms), noInitWarn: true, throwOnConnect: true });
   const send = api.tx.midnight?.sendMnTransaction;
   // The registry stays usable; this only stops the api's timers.
   await api.disconnect();
@@ -100,7 +118,7 @@ export const httpSubmitter = (o: HttpSubmitOptions) => {
     const key = `${version.specVersion}@${url}`;
     let e = encoders.get(key);
     if (!e) {
-      e = (o.encoderFor ?? encoderFromMetadata)(url);
+      e = o.encoderFor ? o.encoderFor(url) : encoderFromMetadata(url, ms);
       encoders.set(key, e);
       e.catch(() => encoders.delete(key));
     }
