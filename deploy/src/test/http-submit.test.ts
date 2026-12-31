@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { httpSubmitter, submitUrls } from '../http-submit.js';
+import { encoderFromMetadata, httpSubmitter, submitUrls } from '../http-submit.js';
 import { steadySubmissionService } from '../wallet.js';
 
 type Call = { method: string; params: unknown[] };
@@ -96,5 +96,46 @@ describe('sending a transaction over HTTP', () => {
     await s.submitTransaction(tx);
     await s.submitTransaction(tx);
     expect(built).toBe(1);
+  });
+});
+
+describe('building the encoder from a node over HTTP', () => {
+  it("asks the node through Nightcast's own HTTP call (no polkadot-js fetch) and reads its metadata", async () => {
+    const { default: metadata } = await import('@polkadot/types-support/metadata/static-substrate');
+    const answers: Record<string, unknown> = {
+      chain_getBlockHash: `0x${'11'.repeat(32)}`,
+      state_getRuntimeVersion: { specName: 'node', implName: 'node', authoringVersion: 1, specVersion: 1, implVersion: 1, apis: [], transactionVersion: 1, stateVersion: 1 },
+      system_chain: 'Test',
+      system_properties: {},
+      rpc_methods: { methods: [] },
+      state_getMetadata: metadata,
+    };
+    const calls: string[] = [];
+    const server = createServer((req, res) => {
+      let b = '';
+      req.on('data', (d) => (b += d));
+      req.on('end', () => {
+        const call = JSON.parse(b) as Call & { id: number };
+        calls.push(call.method);
+        res.setHeader('content-type', 'application/json');
+        res.end(JSON.stringify(call.method in answers ? { jsonrpc: '2.0', id: call.id, result: answers[call.method] } : { jsonrpc: '2.0', id: call.id, error: { code: -32601, message: 'Method not found' } }));
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/secret-key`;
+    // A fetch that fails the way it did on the VM for polkadot-js's own provider, but only for a request carrying its own Content-Length.
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (input: unknown, init?: { headers?: Record<string, string> }) => {
+      if (init?.headers && Object.keys(init.headers).some((h) => h.toLowerCase() === 'content-length')) throw new TypeError('fetch failed');
+      return original(input as string, init as RequestInit);
+    }) as typeof fetch;
+    try {
+      // The static Substrate metadata has no Midnight pallet: getting this far means the api started on our calls.
+      await expect(encoderFromMetadata(url, 5_000)).rejects.toThrow('the node has no midnight.sendMnTransaction call');
+    } finally {
+      globalThis.fetch = original;
+    }
+    expect(calls).toContain('state_getMetadata');
   });
 });
