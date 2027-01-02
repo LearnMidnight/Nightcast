@@ -78,6 +78,7 @@ import { checkRequest } from './check.js';
 import { callerPaysBackend, midnightBackend } from './mcp/backend.js';
 import { loadPqBuild, pqBackend, type PqStateView, readPqRecord } from './mcp/pq-backend.js';
 import { cachedReader, stateCacheSecs } from './state-cache.js';
+import { nodeStateEnabled, withNodeContractState } from './node-state.js';
 import { prepareRequestTx } from './mcp/prepare.js';
 import { checkPreparedRequest, isPreparedEra } from './mcp/prepared-tx.js';
 import { FeeGate, feeCoinsOf, mcpParallelFromEnv } from './mcp/gate.js';
@@ -1058,7 +1059,11 @@ const main = async (argv: string[]): Promise<number> => {
             watchdog.failed(err);
           },
         };
-        const publicData = indexerPublicDataProvider(session.config.indexer, session.config.indexerWS);
+        // The answers the website asks about, from the node's newest block when NIGHTCAST_NODE_STATE=1 (node-state.ts).
+        // Only these reads: the requests themselves are built on the indexer's state, as before.
+        const indexed = indexerPublicDataProvider(session.config.indexer, session.config.indexerWS);
+        const publicData = nodeStateEnabled() ? withNodeContractState(indexed, { url: session.config.node, log: (m) => session.logger.warn(m) }) : indexed;
+        if (nodeStateEnabled()) session.logger.info("Answering checks from the node's newest block (NIGHTCAST_NODE_STATE=1).");
         const backend = pq
           ? pqBackend(network, pq.record, pq.build, pqReader(publicData), { ...requester, providers })
           : midnightBackend(network, record, publicData, { ...requester, providers: providers as Promise<ReturnType<typeof nightcastProviders>> });
