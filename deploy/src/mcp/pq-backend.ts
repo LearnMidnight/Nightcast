@@ -21,6 +21,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { encodeContractAddress } from '@midnight-ntwrk/compact-runtime';
+import { afterProving, earlyProveDir, stateHexOf, writeHint } from '../early-prove.js';
 import type { Check } from '../verify.js';
 import type { RandomnessBackend } from './tools.js';
 
@@ -229,6 +230,8 @@ export type PqRequester = {
   schedule?<T>(job: () => Promise<T>): Promise<T>;
   readyToSend?: () => string | undefined;
   describe?: () => string | undefined;
+  /** Where to leave a hint for the oracle once a request is proved (early proving); default NIGHTCAST_EARLY_PROVE_DIR. */
+  earlyDir?: string;
   /** Sends one request (tests replace it; by default Midnight.js's findDeployedContract and callTx.request). */
   send?: (tag: Uint8Array, seed: Uint8Array, deadline: bigint, refundTo: Uint8Array) => Promise<{ txId: string }>;
 };
@@ -271,11 +274,36 @@ export const pqBackend = (
     const c = (await contract) as {
       callTx: { request(t: Uint8Array, s: Uint8Array, d: bigint, refundTo: { bytes: Uint8Array }): Promise<{ public: { txId: string; status?: string } }> };
     };
-    const r = await c.callTx.request(tag, seed, deadline, { bytes: refundTo });
+    const dir = requester!.earlyDir ?? earlyProveDir();
+    const r = dir ? await sendWithHint(providers, dir, tag, seed, deadline, refundTo) : await c.callTx.request(tag, seed, deadline, { bytes: refundTo });
     if (r.public.status !== undefined && r.public.status !== 'SucceedEntirely') {
       throw new Error(`the chain recorded the request as ${r.public.status} (transaction ${r.public.txId})`);
     }
     return { txId: r.public.txId };
+  };
+
+  // The same steps as callTx.request (build, prove, balance, send, wait), with a hint for the oracle written as soon as
+  // the request is proved (early-prove.ts): the request id and the contract's state once it lands.
+  const sendWithHint = async (providers: unknown, dir: string, tag: Uint8Array, seed: Uint8Array, deadline: bigint, refundTo: Uint8Array) => {
+    const { createUnprovenCallTx, submitTx } = await import('@midnight-ntwrk/midnight-js/contracts');
+    const p = providers as { proofProvider: { proveTx(tx: never, config?: never): Promise<unknown> } };
+    const built = (await createUnprovenCallTx(p as never, {
+      compiledContract: build.compiled!(),
+      contractAddress: record.contractAddress,
+      circuitId: 'request',
+      args: [tag, seed, deadline, { bytes: refundTo }],
+      privateStateId: PQ_PRIVATE_STATE_ID,
+    } as never)) as unknown as { public: { nextContractStateEncoded: unknown }; private: { unprovenTx: unknown } };
+    const id = hex(idFor(tag, seed));
+    const hint = () => {
+      writeHint(dir, { contract: record.contractAddress, id, state: stateHexOf(built.public.nextContractStateEncoded), at: Date.now() });
+      requester!.log?.(`left a hint for the oracle to prove its answer to ${id} early`);
+    };
+    const sent = (await submitTx({ ...p, proofProvider: afterProving(p.proofProvider, hint) } as never, {
+      unprovenTx: built.private.unprovenTx,
+      circuitId: 'request',
+    } as never)) as unknown as { txId: string; status?: string };
+    return { public: { txId: sent.txId, status: sent.status } };
   };
 
   return {

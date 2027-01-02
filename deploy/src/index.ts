@@ -50,6 +50,20 @@ export { addressFromSeed, forgetWalletState, keyCacheDir, walletStateFile } from
 export { releaseStaleDustBookings, STALE_DUST_BOOKING_MS } from './dust-bookings.js';
 export { nodeStateEnabled, newestBlock, readNodeState, submitAfterNodeHas, untilNodeHas, withNodeContractState } from './node-state.js';
 export { submitUrls } from './http-submit.js';
+export {
+  afterProving,
+  dropHint,
+  earlyProofs,
+  earlyProveDir,
+  predictedState,
+  readHints,
+  sameValue,
+  stateHexOf,
+  withProvenTx,
+  writeHint,
+  type EarlyHint,
+  type EarlyProof,
+} from './early-prove.js';
 export { redact } from './redact-output.js';
 export {
   blockfrostGate,
