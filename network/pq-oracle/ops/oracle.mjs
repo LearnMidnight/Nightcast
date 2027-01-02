@@ -23,11 +23,16 @@
  * With NIGHTCAST_EARLY_PROVE_DIR set (here and on the request service), it proves an answer while the request is
  * still travelling, from the hint the request service leaves (deploy/src/early-prove.ts), and when the request shows
  * on chain only balances and sends it.
+ *
+ * With NIGHTCAST_NODE_STATE=1 and NIGHTCAST_FAST_ANSWERS=1 it also builds every answer from the node's newest block (not the indexer's, which is
+ * a few seconds behind), and once an answer is sent it goes on looking while the indexer confirms it: one answer is
+ * built and sent at a time, but the next need not wait for the last to be confirmed. Each answer logs how long its
+ * fees (balancing) and its sending took.
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { dropHint, earlyProofs, earlyProveDir, predictedState, readHints, sameValue, withProvenTx } from '@nightcast/deploy';
+import { dropHint, earlyProofs, earlyProveDir, nodeStateEnabled, predictedState, readHints, sameValue, withProvenTx } from '@nightcast/deploy';
 import { createUnprovenCallTxFromInitialStates, submitTx } from '@midnight-ntwrk/midnight-js/contracts';
 import { parseCoinPublicKeyToHex } from '@midnight-ntwrk/midnight-js/utils';
 import { ContractState } from '@midnight-ntwrk/midnight-js-protocol/v9';
@@ -65,6 +70,27 @@ await withChain({ network: values.network, proofServerPort: Number(values['proof
 
   // Early proving (deploy/src/early-prove.ts): prove fulfil from the state a hint predicts, while the request travels.
   const EARLY_DIR = earlyProveDir();
+  // NIGHTCAST_FAST_ANSWERS=1 (needs NIGHTCAST_NODE_STATE=1): answers built on the node's newest block, and the next
+  // one started while the indexer confirms the last. Off by default, so it can be switched off without a rebuild.
+  const NODE = nodeStateEnabled() && process.env.NIGHTCAST_FAST_ANSWERS === '1';
+  // Build (not prove) fulfil(id) on a given contract state; s is the rest of a queryZSwapAndContractState read.
+  const buildFulfil = async (id, contractState, s) => createUnprovenCallTxFromInitialStates(providers.zkConfigProvider, {
+    compiledContract: compiled(),
+    circuitId: 'fulfil',
+    contractAddress: address,
+    args: [id],
+    coinPublicKey: parseCoinPublicKeyToHex(providers.walletProvider.getCoinPublicKey(), providers.config.networkId),
+    initialContractState: contractState,
+    initialZswapChainState: s.zswapChainState,
+    ledgerParameters: s.ledgerParameters,
+    config: providers.config,
+    initialPrivateState: { oracleSecret: sk },
+  }, providers.walletProvider.getEncryptionPublicKey(), {
+    // As callTx does: the block the call is built at reaches the circuit's block context.
+    publicDataProvider: providers.publicDataProvider,
+    blockHash: (await providers.publicDataProvider.queryBlock())?.hash,
+    moduleProvider: providers.contractModuleProvider,
+  });
   const early = EARLY_DIR ? earlyProofs({ log: say, prove: async (hint) => {
     const s = await providers.publicDataProvider.queryZSwapAndContractState(address);
     if (!s) throw new Error('no contract state to build on');
@@ -75,40 +101,91 @@ await withChain({ network: values.network, proofServerPort: Number(values['proof
     if (!pl.requests.member(id)) throw new Error('the hint has no such request');
     const request = pl.requests.lookup(id);
     if (request.status !== P.Status.pending || hex(request.oracleKey) !== myKey) return undefined; // not ours to answer
-    const built = await createUnprovenCallTxFromInitialStates(providers.zkConfigProvider, {
-      compiledContract: compiled(),
-      circuitId: 'fulfil',
-      contractAddress: address,
-      args: [id],
-      coinPublicKey: parseCoinPublicKeyToHex(providers.walletProvider.getCoinPublicKey(), providers.config.networkId),
-      initialContractState: predicted.serialized,
-      initialZswapChainState: s.zswapChainState,
-      ledgerParameters: s.ledgerParameters,
-      config: providers.config,
-      initialPrivateState: { oracleSecret: sk },
-    }, providers.walletProvider.getEncryptionPublicKey(), {
-      // As callTx does: the block the call is built at reaches the circuit's block context.
-      publicDataProvider: providers.publicDataProvider,
-      blockHash: (await providers.publicDataProvider.queryBlock())?.hash,
-      moduleProvider: providers.contractModuleProvider,
-    });
+    const built = await buildFulfil(id, predicted.serialized, s);
     const proven = await providers.proofProvider.proveTx(built.private.unprovenTx);
     return { id: hint.id, request, oracleTerm: pl.oracleTerm, built, proven };
   } }) : undefined;
   // Send an early proof for request `id` if the chain has exactly what it was proved against; undefined otherwise.
-  const answerEarly = async (id, onChain, l) => {
+  const answerEarly = async (id, onChain, l, prov) => {
     const e = await early?.take(hex(id));
     if (!e) return undefined;
     if (!sameValue(e.request, onChain) || !sameValue(e.oracleTerm, l.oracleTerm)) {
       say('  the request on chain differs from the one proved early, so proving it the usual way');
       return undefined;
     }
-    const record = await submitTx({ ...providers, proofProvider: withProvenTx(providers.proofProvider, e.built.private.unprovenTx, e.proven) }, {
+    const record = await submitTx({ ...prov, proofProvider: withProvenTx(prov.proofProvider, e.built.private.unprovenTx, e.proven) }, {
       unprovenTx: e.built.private.unprovenTx,
       circuitId: 'fulfil',
     });
     return { public: { ...e.built.public, ...record }, private: e.built.private, early: true };
   };
+  // The usual path with NIGHTCAST_FAST_ANSWERS=1: build on the node's newest block (the state the request was seen in),
+  // where callTx would pin its reads to the indexer's newest block and fail with "unknown request" until it catches up.
+  const answerFromNode = async (id, prov) => {
+    const s = await providers.publicDataProvider.queryZSwapAndContractState(address);
+    if (!s) throw new Error('no contract state to build on');
+    const ln = ledgerOf(s.contractState.deserialize({ v9: ContractState }));
+    if (!ln.requests.member(id) || ln.requests.lookup(id).status !== P.Status.pending) throw new Error('the node no longer shows this request as waiting');
+    const built = await buildFulfil(id, s.contractState, s);
+    const record = await submitTx(prov, { unprovenTx: built.private.unprovenTx, circuitId: 'fulfil' });
+    return { public: { ...built.public, ...record }, private: built.private };
+  };
+
+  // One transaction is built, balanced and sent at a time (the wallet books its DUST coins as it balances); waiting for
+  // the indexer to confirm a sent one doesn't hold the next. withWallet() waits its turn and gives back the release.
+  let walletQueue = Promise.resolve();
+  const withWallet = () => {
+    let release;
+    const held = new Promise((r) => { release = r; });
+    const turn = walletQueue.then(() => release);
+    walletQueue = walletQueue.then(() => held);
+    return turn;
+  };
+  // A method of obj replaced by wrap(original), everything else kept (the eras a provider declares, say).
+  const around = (obj, name, wrap) => new Proxy(obj, {
+    get(target, prop) {
+      if (prop === name) return wrap(target[name].bind(target));
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  // The providers for one answer: times its fees (balancing) and its sending, and calls sent() once it is sent
+  // (submitTx then waits for the indexer).
+  const timedProviders = (marks, sent) => ({
+    ...providers,
+    walletProvider: around(providers.walletProvider, 'balanceTx', (f) => async (...a) => { const t = Date.now(); try { return await f(...a); } finally { marks.fees = (Date.now() - t) / 1000; } }),
+    midnightProvider: around(providers.midnightProvider, 'submitTx', (f) => async (...a) => { const t = Date.now(); try { return await f(...a); } finally { marks.send = (Date.now() - t) / 1000; } }),
+    publicDataProvider: around(providers.publicDataProvider, 'watchForTxData', (f) => (...a) => { sent(); return f(...a); }),
+  });
+
+  const answer = async (id, onChain, l) => {
+    const k = hex(id);
+    const release = await withWallet();
+    let held = true;
+    const free = () => { if (held) { held = false; release(); } };
+    try {
+      const t = Date.now();
+      const marks = {};
+      say(`answering ${k}`);
+      const prov = timedProviders(marks, () => {
+        say(`  sent ${Math.round((Date.now() - t) / 1000)} s after answering (fees ${marks.fees?.toFixed(1) ?? '?'} s, sending ${marks.send?.toFixed(1) ?? '?'} s)`);
+        if (NODE) free(); // the next answer can start while the indexer confirms this one
+      });
+      // If sending the early proof fails, the next look proves it the usual way (unless it landed after all).
+      let r = early ? await answerEarly(id, onChain, l, prov) : undefined;
+      r = succeeded(r ?? (NODE ? await answerFromNode(id, prov) : await h.callTx.fulfil(id)), 'fulfil');
+      if (EARLY_DIR) dropHint(EARLY_DIR, k);
+      const value = hex(r.private.result);
+      stats.answered++;
+      stats.lastAnswer = { id: k, at: new Date().toISOString(), seconds: Math.round((Date.now() - t) / 1000) };
+      say(`fulfilled ${k} -> ${value} (answer took ${Math.round((Date.now() - t) / 1000)} s, ${Math.round((Date.now() - seenAt.get(k)) / 1000)} s since seen; transaction ${txIdOf(r)}${r.early ? '; proved early' : ''})`);
+      seenAt.delete(k);
+    } finally {
+      free();
+    }
+  };
+  const answering = new Map(); // request id (hex) -> its answer in progress (NIGHTCAST_FAST_ANSWERS=1)
+
   const anyone = await handle('pq-anyone', {});
   const seenAt = new Map();
   let lastBond = 0;
@@ -120,6 +197,7 @@ await withChain({ network: values.network, proofServerPort: Number(values['proof
     : 'this key is not the active one yet: requests made under it will be answered once it is (accept-key)');
   say(`looking every ${values.every} s (every ${values.busy} s while a request waits); margin ${MARGIN} s${BOND_TARGET !== undefined ? `; bond kept at ${BOND_TARGET} slots` : ''}`);
   if (EARLY_DIR) say(`proving answers early from the request service's hints in ${EARLY_DIR} (NIGHTCAST_EARLY_PROVE_DIR)`);
+  if (NODE) say('building answers on the node\'s newest block, and looking on while the indexer confirms each (NIGHTCAST_FAST_ANSWERS=1)');
 
   while (!stopping) {
     let waiting = false;
@@ -135,11 +213,11 @@ await withChain({ network: values.network, proofServerPort: Number(values['proof
         if (r.status !== P.Status.pending) continue;
         const k = hex(id);
         if (!seenAt.has(k)) seenAt.set(k, Date.now());
-        if (Number(r.deadline) <= now) late.push(id);
-        else if (hex(r.oracleKey) === myKey && Number(r.deadline) - now >= MARGIN) mine.push([id, r]);
+        if (Number(r.deadline) <= now) { if (!answering.has(k)) late.push(id); }
+        else if (hex(r.oracleKey) === myKey && Number(r.deadline) - now >= MARGIN && !answering.has(k)) mine.push([id, r]);
       }
       mine.sort((a, b) => Number(a[1].deadline - b[1].deadline));
-      waiting = waiting || mine.length > 0;
+      waiting = waiting || mine.length > 0 || answering.size > 0;
       if (EARLY_DIR) {
         // A hint whose request is on chain and no longer pending (answered, expired) is done with.
         for (const hint of hints) {
@@ -147,34 +225,38 @@ await withChain({ network: values.network, proofServerPort: Number(values['proof
           if (l.requests.member(rid) && l.requests.lookup(rid).status !== P.Status.pending) { dropHint(EARLY_DIR, hint.id); early.forget(hint.id); }
         }
       }
-      if (mine.length) {
+      if (mine.length && NODE) {
+        // In the background: this loop goes on looking (and starts the next answer once this one is sent).
         const [id, onChain] = mine[0];
         const k = hex(id);
-        const t = Date.now();
-        say(`answering ${k}`);
-        // If sending the early proof fails, the next look proves it the usual way (unless it landed after all).
-        let r = early ? await answerEarly(id, onChain, l) : undefined;
-        if (r) say('  sent the answer proved early');
-        r = succeeded(r ?? await h.callTx.fulfil(id), 'fulfil');
-        if (EARLY_DIR) dropHint(EARLY_DIR, k);
-        const value = hex(r.private.result);
-        stats.answered++;
-        stats.lastAnswer = { id: k, at: new Date().toISOString(), seconds: Math.round((Date.now() - t) / 1000) };
-        say(`fulfilled ${k} -> ${value} (answer took ${Math.round((Date.now() - t) / 1000)} s, ${Math.round((Date.now() - seenAt.get(k)) / 1000)} s since seen; transaction ${txIdOf(r)}${r.early ? "; proved early" : ""})`);
-        seenAt.delete(k);
+        const job = answer(id, onChain, l).catch((e) => {
+          stats.failures++;
+          stats.lastError = { at: new Date().toISOString(), error: errorText(e) };
+          say(`trouble answering ${k}: ${errorText(e)}`);
+        }).finally(() => { answering.delete(k); });
+        answering.set(k, job);
+      } else if (mine.length) {
+        const [id, onChain] = mine[0];
+        await answer(id, onChain, l);
       } else if (late.length && !values['no-expire']) {
         const id = late[0];
-        say(`expiring ${hex(id)} (its deadline has passed: the requester gets fee and collateral back)`);
-        const r = succeeded(await anyone.callTx.expire(id), 'expire');
-        stats.expired++;
-        say(`  expired (transaction ${txIdOf(r)})`);
-        seenAt.delete(hex(id));
-      } else if (BOND_TARGET !== undefined && l.oracleKeyReady && hex(l.oracleKey) === myKey && l.bondSlots < BOND_TARGET && Date.now() - lastBond > BOND_EVERY_MS) {
+        const release = await withWallet();
+        try {
+          say(`expiring ${hex(id)} (its deadline has passed: the requester gets fee and collateral back)`);
+          const r = succeeded(await anyone.callTx.expire(id), 'expire');
+          stats.expired++;
+          say(`  expired (transaction ${txIdOf(r)})`);
+          seenAt.delete(hex(id));
+        } finally { release(); }
+      } else if (BOND_TARGET !== undefined && answering.size === 0 && l.oracleKeyReady && hex(l.oracleKey) === myKey && l.bondSlots < BOND_TARGET && Date.now() - lastBond > BOND_EVERY_MS) {
         const n = BOND_TARGET - l.bondSlots;
         lastBond = Date.now();
-        say(`topping the bond up by ${n} slots (${tn(n * l.collateralPerRequest)})`);
-        const r = succeeded(await anyone.callTx.depositBond(n), 'depositBond');
-        say(`  done (transaction ${txIdOf(r)})`);
+        const release = await withWallet();
+        try {
+          say(`topping the bond up by ${n} slots (${tn(n * l.collateralPerRequest)})`);
+          const r = succeeded(await anyone.callTx.depositBond(n), 'depositBond');
+          say(`  done (transaction ${txIdOf(r)})`);
+        } finally { release(); }
       }
       writeStatus({ freeBondSlots: Number(l.bondSlots), pending: mine.length + late.length });
     } catch (e) {
@@ -187,5 +269,6 @@ await withChain({ network: values.network, proofServerPort: Number(values['proof
     }
     await sleep(waiting ? BUSY : EVERY);
   }
+  if (answering.size) { say(`waiting for ${answering.size} answer(s) in flight`); await Promise.allSettled([...answering.values()]); }
   say(`stopped: ${stats.answered} answered, ${stats.expired} expired`);
 });
