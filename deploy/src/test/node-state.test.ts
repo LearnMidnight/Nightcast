@@ -87,14 +87,14 @@ describe('the contract from the node', () => {
 
   it("doesn't mix a state of one ledger with the indexer's parameters of another", async () => {
     const said: string[] = [];
-    const inner = { ...indexer(), queryContractState: async () => ({ contractState: 'INDEXED', ledgerParameters: { era: 'v8' } }) };
+    const inner = { ...indexer(), queryContractState: async (_a: string, _c?: unknown) => ({ contractState: 'INDEXED', ledgerParameters: { era: 'v8' } }) };
     const p = withNodeContractState(inner, { url: 'n', call: node(), log: (m) => said.push(m) });
     expect(((await p.queryContractState('c')) as { contractState: unknown }).contractState).toBe('INDEXED');
     expect(said[0]).toContain('ledger v9');
   });
 
   it('gives back nothing when the indexer has no contract', async () => {
-    const inner = { ...indexer(), queryContractState: async () => null };
+    const inner = { ...indexer(), queryContractState: async (_a: string, _c?: unknown) => null };
     const p = withNodeContractState(inner, { url: 'n', call: node() });
     expect(await p.queryContractState('c')).toBeNull();
   });
