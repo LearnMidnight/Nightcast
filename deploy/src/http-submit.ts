@@ -52,7 +52,7 @@ export type HttpSubmitOptions = {
 /** The node read the call and answered with an error; anything else that goes wrong is about reaching it. */
 class NodeRefusal extends Error {}
 
-const rpc = async (url: string, method: string, params: unknown[], ms: number): Promise<unknown> => {
+export const rpc = async (url: string, method: string, params: unknown[], ms: number): Promise<unknown> => {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

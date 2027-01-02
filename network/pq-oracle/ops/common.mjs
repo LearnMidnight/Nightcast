@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { webcrypto } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { blockfrostProjectId, connect, contractProviders, openWallet, walletAddress } from '@nightcast/deploy';
+import { blockfrostProjectId, connect, contractProviders, nodeStateEnabled, openWallet, submitAfterNodeHas, submitUrls, walletAddress, withNodeContractState } from '@nightcast/deploy';
 import { CompiledContract } from '@midnight-ntwrk/compact-js';
 import { findDeployedContract } from '@midnight-ntwrk/midnight-js/contracts';
 import { ContractState } from '@midnight-ntwrk/midnight-js-protocol/v9';
@@ -107,6 +107,14 @@ export const withChain = async ({ network, proofServerPort, walletFile, address,
     const wallet = await openWallet(session, { seed: walletSeedFrom(walletFile), onWallet });
     try {
       const providers = contractProviders(session, wallet, BUILD);
+      if (nodeStateEnabled()) {
+        // The contract as the node's newest block has it, ahead of the indexer (deploy/src/node-state.ts); and no
+        // transaction built on it is sent before the node it goes to has that block.
+        const newest = withNodeContractState(providers.publicDataProvider, { url: session.config.node, log: say });
+        providers.publicDataProvider = newest;
+        providers.midnightProvider = submitAfterNodeHas(providers.midnightProvider, submitUrls()[0] ?? session.config.node, () => newest.newestHeight(), say);
+        say("reading the contract from the node's newest block (NIGHTCAST_NODE_STATE=1)");
+      }
       const readState = async (a = address) => {
         const r = await throughHiccups(() => providers.publicDataProvider.queryContractState(a), 'reading the contract');
         if (!r) return null;
