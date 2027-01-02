@@ -1,0 +1,810 @@
+// Nightcast hash network, stage 1: the threshold network rebuilt from SHA-256 alone (28 Dec 2026).
+// Design and open points: docs/HASH-NET.md. The key setup is option A2's (pq-threshold-a2.compact,
+// docs/PQ-THRESHOLD-A2.md). Not reviewed, not deployed.
+//
+// It starts with ONE house operator that answers every request by itself, and grows as others join:
+//
+//   independents   committee             answers a value needs    the house
+//   0 or 1         1 of 1                the house alone          is the committee
+//   2              2 of 3                any 2                    has one seat
+//   3              3 of 4                any 3                    has one seat
+//   4              3 of 5                any 3                    has one seat
+//   5 or more      3 of 5, taking turns  any 3                    has no seat, and retires for good
+//
+//   keys        For each group of t - 1 seats there is one subkey, held by every seat OUTSIDE that
+//               group: 1, 3, 6 or 10 subkeys. Any t seats hold them all; any t - 1 miss exactly one.
+//               A value is the hash of every subkey's output, so it is fixed the moment the request
+//               is made, whoever answers. Nobody deals keys: each holder commits to a random part of
+//               its subkeys, and a subkey is the hash of its holders' parts.
+//   epochs      open -> deal -> complain -> reveal -> seal -> begin. Parts travel off chain, encrypted
+//               (ML-KEM, by the operator software). A holder that got a wrong part, or none, complains;
+//               the sender then shows that part on chain or is left out (its parts count as zero).
+//               The house alone skips the waiting. The serving committee carries on until the next
+//               one begins, and if a setup fails, another can be opened at once.
+//   requests    A request names nobody: the serving committee answers it. The house alone answers in
+//               one transaction (`answerAlone`, which also finalises); a larger committee's seats each
+//               send `answer` (all their subkeys at once), then anyone sends `finalise`.
+//   money       The fee is shared by the seats that answered in time. If fewer than t did, the
+//               request is void: the fee goes back and each silent seat loses bond. A void request
+//               keeps its value: silence buys no second roll. Bond taken stays in the contract.
+//   joining     Anyone registers, with a bond, and there is no limit to how many: seats go round in
+//               turn. Nobody is asked and nobody can remove an operator: only missing answers, a
+//               failed setup or a small bond can. Nothing here stops one person running several
+//               operators, so until joining costs something hard to repeat (docs/HASH-NET.md) this is
+//               for test values only.
+//   the house   Once retired it never gets its reserved seat back. Its operator can leave and then
+//               register again like anyone else, taking turns.
+//
+// Nobody can change this contract once it is deployed.
+
+pragma language_version >= 0.28;
+
+import CompactStandardLibrary;
+
+export enum Phase { forming, serving, failed }
+
+export struct Operator {
+  payout: UserAddress;
+  // The hash of its ML-KEM key, which the others encrypt its parts to (the key itself is off chain).
+  box: Bytes<32>;
+  active: Boolean;
+  // When it left or was stood down (seconds; 0 while active).
+  leftTime: Uint<64>;
+}
+
+export struct Committee {
+  n: Uint<8>;
+  t: Uint<8>;
+  // How many subkeys it has.
+  m: Uint<8>;
+  // Whether its last seat is the house's.
+  houseSeat: Boolean;
+  phase: Phase;
+  dealUntil: Uint<64>;
+  complainUntil: Uint<64>;
+  settleUntil: Uint<64>;
+  // Past this without beginning, it can be failed.
+  sealBy: Uint<64>;
+  // When it began serving (0 until then).
+  since: Uint<64>;
+}
+
+export struct Request {
+  epoch: Uint<64>;
+  number: Uint<64>;
+  requester: Bytes<32>;
+  tag: Bytes<32>;
+  deadline: Uint<64>;
+  fee: Uint<128>;
+  refundTo: UserAddress;
+  done: Boolean;
+  settled: Boolean;
+  voided: Boolean;
+  // The value; all zeros until done.
+  value: Bytes<32>;
+}
+
+struct IdPreimage {
+  domain: Bytes<32>;
+  deployment: ContractAddress;
+  number: Field;
+  requester: Bytes<32>;
+  tag: Bytes<32>;
+}
+
+// The house's operator id, and whether the house has retired (for good).
+export sealed ledger house: Bytes<32>;
+export ledger houseActive: Boolean;
+export ledger houseRetired: Boolean;
+export ledger operators: Map<Bytes<32>, Operator>;
+// Bonds, in slots.
+export ledger bonds: Map<Bytes<32>, Counter>;
+// The active independents, at places 1 to `count` (the last one moves into a gap), and the place
+// seated last.
+export ledger count: Uint<32>;
+export ledger places: Map<Uint<32>, Bytes<32>>;
+export ledger placeOf: Map<Bytes<32>, Uint<32>>;
+export ledger cursor: Uint<32>;
+// The epoch serving (0: none yet) and the newest opened.
+export ledger current: Uint<64>;
+export ledger opened: Uint<64>;
+export ledger committees: Map<Uint<64>, Committee>;
+// (epoch, seat) -> the operator, and each operator's latest (epoch, seat).
+export ledger members: Map<Field, Bytes<32>>;
+export ledger lastEpoch: Map<Bytes<32>, Uint<64>>;
+export ledger lastSeat: Map<Bytes<32>, Uint<8>>;
+// (epoch, seat) -> it has dealt; its complaints still open; the requests it has missed.
+export ledger dealt: Map<Field, Boolean>;
+export ledger openComplaints: Map<Field, Counter>;
+export ledger missed: Map<Field, Uint<16>>;
+// (epoch, subkey, seat) -> the commitment to its part; an open complaint about it; the part, shown.
+export ledger parts: Map<Field, Bytes<32>>;
+export ledger complaints: Map<Field, Boolean>;
+export ledger revealed: Map<Field, Bytes<32>>;
+// (epoch, subkey) -> its seal, and how many of an epoch's subkeys are sealed.
+export ledger seals: Map<Field, Bytes<32>>;
+export ledger sealCount: Map<Uint<64>, Counter>;
+export ledger requests: Map<Bytes<32>, Request>;
+export ledger nextRequest: Uint<64>;
+// Requests not settled yet.
+export ledger open: Counter;
+// (request, subkey) -> its output; (request, seat) -> it answered in time.
+export ledger outputs: Map<Field, Bytes<32>>;
+export ledger timely: Map<Field, Boolean>;
+// What operators have earned and not claimed; what was left over from sharing; slots forfeited.
+export ledger earned: Map<Bytes<32>, Uint<128>>;
+export ledger dust: Uint<128>;
+export ledger forfeited: Uint<64>;
+// For a committee of n: (n, subkey) -> its holders (0: none), and (n, seat) -> its subkeys, with
+// the first repeated to fill the row. Written once, at deployment.
+export ledger holders: Map<Field, Vector<3, Uint<8>>>;
+export ledger held: Map<Field, Vector<6, Uint<8>>>;
+
+// Seconds: how far a caller's clock may be off; how long a committee serves before the next can
+// open; dealing; each later step of the setup; answering.
+export sealed ledger slack: Uint<64>;
+export sealed ledger epochSecs: Uint<64>;
+export sealed ledger dealSecs: Uint<64>;
+export sealed ledger stepSecs: Uint<64>;
+export sealed ledger answerSecs: Uint<64>;
+// NIGHT atoms: a bond slot, and a request's fee.
+export sealed ledger slotValue: Uint<128>;
+export sealed ledger requestFee: Uint<128>;
+// Slots: the smallest bond, what failing a setup costs, and what missing a void request costs.
+export sealed ledger minBond: Uint<16>;
+export sealed ledger setupPenalty: Uint<16>;
+export sealed ledger missPenalty: Uint<16>;
+// The requests a seat may miss before it can be stood down, and the most that can be open at once.
+export sealed ledger allowedMisses: Uint<16>;
+export sealed ledger maxOpen: Uint<32>;
+
+// An operator's secret, behind its id. Only the id is ever shown.
+witness operatorSecret(): Bytes<32>;
+// This seat's own part of subkey s, when it deals.
+witness contribution(e: Uint<64>, s: Uint<8>): Bytes<32>;
+// Its holders' parts of subkey s, in holder order (any value for one left out), when sealing.
+witness partsOf(e: Uint<64>, s: Uint<8>): Vector<3, Bytes<32>>;
+// Subkey s, when answering.
+witness subkey(e: Uint<64>, s: Uint<8>): Bytes<32>;
+witness requesterSecret(): Bytes<32>;
+// total / k, rounded down (checked where it is used).
+witness quotient(total: Uint<128>, k: Uint<8>): Uint<128>;
+
+constructor(houseId: Bytes<32>, slackSecs: Uint<64>, epoch: Uint<64>, dealIn: Uint<64>, stepIn: Uint<64>, answerIn: Uint<64>, slotAtoms: Uint<128>, fee: Uint<128>, bond: Uint<16>, setup: Uint<16>, miss: Uint<16>, misses: Uint<16>, openMax: Uint<32>) {
+  assert(houseId != default<Bytes<32>>, "the network starts with a house operator");
+  assert(slackSecs >= 60, "the time slack must be at least 60 seconds");
+  assert(dealIn >= 5 * slackSecs && stepIn >= 5 * slackSecs, "each step of a setup is at least five times the slack");
+  assert(answerIn >= 5 * slackSecs, "the answering time must be at least five times the slack");
+  assert(epoch >= 2 * (dealIn + 3 * stepIn) && epoch >= 6 * answerIn && epoch <= 31622400, "an epoch is at most 366 days, and at least two setups and six answering times");
+  assert(slotAtoms > 0, "a bond slot must be worth something");
+  assert(setup >= 1 && 2 * setup <= bond, "failing a setup costs at least one slot and at most half the smallest bond");
+  assert(openMax >= 1 && miss >= 1 && 2 * openMax * miss <= bond, "the requests open at once cost a seat at most half the smallest bond");
+  assert(misses >= 2 && misses <= 1000, "a seat is allowed at least 2 missed requests");
+  house = disclose(houseId);
+  slack = disclose(slackSecs);
+  epochSecs = disclose(epoch);
+  dealSecs = disclose(dealIn);
+  stepSecs = disclose(stepIn);
+  answerSecs = disclose(answerIn);
+  slotValue = disclose(slotAtoms);
+  requestFee = disclose(fee);
+  minBond = disclose(bond);
+  setupPenalty = disclose(setup);
+  missPenalty = disclose(miss);
+  allowedMisses = disclose(misses);
+  maxOpen = disclose(openMax);
+
+  // 1 of 1
+  holders.insert(tableKey(1, 0), [1, 0, 0]);
+  held.insert(tableKey(1, 1), [0, 0, 0, 0, 0, 0]);
+  // 2 of 3: one subkey for each seat, held by the other two
+  holders.insert(tableKey(3, 0), [2, 3, 0]);
+  holders.insert(tableKey(3, 1), [1, 3, 0]);
+  holders.insert(tableKey(3, 2), [1, 2, 0]);
+  held.insert(tableKey(3, 1), [1, 2, 1, 1, 1, 1]);
+  held.insert(tableKey(3, 2), [0, 2, 0, 0, 0, 0]);
+  held.insert(tableKey(3, 3), [0, 1, 0, 0, 0, 0]);
+  // 3 of 4: one for each pair, held by the other two
+  holders.insert(tableKey(4, 0), [3, 4, 0]);
+  holders.insert(tableKey(4, 1), [2, 4, 0]);
+  holders.insert(tableKey(4, 2), [2, 3, 0]);
+  holders.insert(tableKey(4, 3), [1, 4, 0]);
+  holders.insert(tableKey(4, 4), [1, 3, 0]);
+  holders.insert(tableKey(4, 5), [1, 2, 0]);
+  held.insert(tableKey(4, 1), [3, 4, 5, 3, 3, 3]);
+  held.insert(tableKey(4, 2), [1, 2, 5, 1, 1, 1]);
+  held.insert(tableKey(4, 3), [0, 2, 4, 0, 0, 0]);
+  held.insert(tableKey(4, 4), [0, 1, 3, 0, 0, 0]);
+  // 3 of 5: one for each pair, held by the other three
+  holders.insert(tableKey(5, 0), [3, 4, 5]);
+  holders.insert(tableKey(5, 1), [2, 4, 5]);
+  holders.insert(tableKey(5, 2), [2, 3, 5]);
+  holders.insert(tableKey(5, 3), [2, 3, 4]);
+  holders.insert(tableKey(5, 4), [1, 4, 5]);
+  holders.insert(tableKey(5, 5), [1, 3, 5]);
+  holders.insert(tableKey(5, 6), [1, 3, 4]);
+  holders.insert(tableKey(5, 7), [1, 2, 5]);
+  holders.insert(tableKey(5, 8), [1, 2, 4]);
+  holders.insert(tableKey(5, 9), [1, 2, 3]);
+  held.insert(tableKey(5, 1), [4, 5, 6, 7, 8, 9]);
+  held.insert(tableKey(5, 2), [1, 2, 3, 7, 8, 9]);
+  held.insert(tableKey(5, 3), [0, 2, 3, 5, 6, 9]);
+  held.insert(tableKey(5, 4), [0, 1, 3, 4, 6, 8]);
+  held.insert(tableKey(5, 5), [0, 1, 2, 4, 5, 7]);
+}
+
+// ------------------------------------------------------------------ pure functions
+
+export pure circuit operatorIdOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast-hash:operator:v1"), secret]);
+}
+
+export pure circuit requesterIdOf(secret: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast-hash:requester:v1"), secret]);
+}
+
+export pure circuit contractRequesterOf(caller: ContractAddress): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast-hash:contract:v1"), caller.bytes]);
+}
+
+// The commitment to seat j's part r of subkey s in epoch e of this contract.
+export pure circuit partCommitOf(deployment: ContractAddress, e: Uint<64>, s: Uint<8>, j: Uint<8>, r: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Field, Bytes<32>]>([pad(32, "nightcast-hash:part:v1"), deployment.bytes, partKey(e, s, j), r]);
+}
+
+// Subkey s of epoch e from its holders' parts, in holder order (zero for none, or one left out).
+export pure circuit subkeyOf(deployment: ContractAddress, e: Uint<64>, s: Uint<8>, rs: Vector<3, Bytes<32>>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Field, Vector<3, Bytes<32>>]>([pad(32, "nightcast-hash:subkey:v1"), deployment.bytes, partKey(e, s, 0), rs]);
+}
+
+export pure circuit sealOf(k: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>]>([pad(32, "nightcast-hash:seal:v1"), k]);
+}
+
+export pure circuit outputOf(k: Bytes<32>, id: Bytes<32>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Bytes<32>]>([pad(32, "nightcast-hash:output:v1"), k, id]);
+}
+
+// The value of a committee of more than one: every subkey's output, with zeros past its last subkey.
+// (The house alone: the output itself.)
+export pure circuit valueOf(id: Bytes<32>, ys: Vector<10, Bytes<32>>): Bytes<32> {
+  return persistentHash<[Bytes<32>, Bytes<32>, Vector<10, Bytes<32>>]>([pad(32, "nightcast-hash:value:v1"), id, ys]);
+}
+
+export pure circuit requestIdOf(deployment: ContractAddress, number: Uint<64>, requester: Bytes<32>, tag: Bytes<32>): Bytes<32> {
+  return persistentHash<IdPreimage>(IdPreimage { domain: pad(32, "nightcast-hash:id:v1"), deployment: deployment, number: number as Field, requester: requester, tag: tag });
+}
+
+export pure circuit tableKey(n: Uint<8>, x: Uint<8>): Field {
+  return (n as Field) * 16 + (x as Field);
+}
+
+export pure circuit seatKey(e: Uint<64>, j: Uint<8>): Field {
+  return (e as Field) * 8 + (j as Field);
+}
+
+export pure circuit partKey(e: Uint<64>, s: Uint<8>, j: Uint<8>): Field {
+  return (e as Field) * 128 + (s as Field) * 8 + (j as Field);
+}
+
+export pure circuit subKey(x: Uint<64>, s: Uint<8>): Field {
+  return (x as Field) * 16 + (s as Field);
+}
+
+pure circuit toUser(a: UserAddress): Either<ContractAddress, UserAddress> {
+  return right<ContractAddress, UserAddress>(a);
+}
+
+// ------------------------------------------------------------------ helpers
+
+circuit slots(n: Uint<64>): Uint<128> {
+  return ((n as Field) * (slotValue as Field)) as Uint<128>;
+}
+
+// The caller's clock, checked to within the slack of the block's time.
+circuit timeNow(at: Uint<64>): Uint<64> {
+  assert(at >= slack && blockTimeGte((at - slack) as Uint<64>) && blockTimeLt((at + slack) as Uint<64>), "that isn't the time now");
+  return at;
+}
+
+circuit forming(): Boolean {
+  return opened > 0 && committees.lookup(opened).phase == Phase.forming;
+}
+
+circuit me(): Bytes<32> {
+  return disclose(operatorIdOf(operatorSecret()));
+}
+
+circuit assertSeat(e: Uint<64>, j: Uint<8>): [] {
+  assert(members.member(seatKey(e, j)), "no such seat");
+  assert(me() == members.lookup(seatKey(e, j)), "not this seat's operator");
+}
+
+circuit holds(n: Uint<8>, s: Uint<8>, j: Uint<8>): Boolean {
+  const h = holders.lookup(tableKey(n, s));
+  return j == h[0] || j == h[1] || j == h[2];
+}
+
+// Whether a seat takes part: it dealt and no complaint against it is open. Fixed once the setup is
+// settled, since nothing can deal, complain or answer a complaint after that.
+circuit takesPart(e: Uint<64>, j: Uint<8>): Boolean {
+  return dealt.member(seatKey(e, j)) && openComplaints.lookup(seatKey(e, j)).read() == 0;
+}
+
+circuit partOrZero(e: Uint<64>, s: Uint<8>, h: Uint<8>, r: Bytes<32>): Bytes<32> {
+  if (h > 0 && takesPart(e, h)) {
+    assert(disclose(partCommitOf(kernel.self(), e, s, h, r) == parts.lookup(partKey(e, s, h))), "not a holder's committed part");
+    return r;
+  } else {
+    return default<Bytes<32>>;
+  }
+}
+
+circuit settledSetup(e: Uint<64>, c: Committee): Boolean {
+  return (c.n == 1 && dealt.member(seatKey(e, 1))) || blockTimeGte(c.settleUntil);
+}
+
+circuit missedBy(e: Uint<64>, j: Uint<8>): Uint<16> {
+  return missed.member(seatKey(e, j)) ? missed.lookup(seatKey(e, j)) : 0;
+}
+
+circuit fine(id: Bytes<32>, n: Uint<16>): [] {
+  if (!bonds.lookup(id).lessThan(n)) {
+    bonds.lookup(id).decrement(n);
+    forfeited = (forfeited + n) as Uint<64>;
+  }
+}
+
+// Whether an operator may take a seat: enough bond, and not too many misses in its last one.
+circuit fit(id: Bytes<32>): Boolean {
+  return !bonds.lookup(id).lessThan(minBond)
+      && (!lastEpoch.member(id) || missedBy(lastEpoch.lookup(id), lastSeat.lookup(id)) <= allowedMisses);
+}
+
+circuit joinPlaces(id: Bytes<32>): [] {
+  const p = (count + 1) as Uint<32>;
+  places.insert(p, id);
+  placeOf.insert(id, p);
+  count = p;
+}
+
+// The last operator moves into the place left empty.
+circuit leavePlaces(id: Bytes<32>): [] {
+  const p = placeOf.lookup(id);
+  const last = places.lookup(count);
+  places.insert(p, last);
+  placeOf.insert(last, p);
+  places.remove(count);
+  placeOf.remove(id);
+  count = (count - 1) as Uint<32>;
+}
+
+// ------------------------------------------------------------------ operators
+
+// Anyone registers, or registers again after leaving. The house has its own seat until it retires;
+// after that it registers as an ordinary operator, with a place in the turns.
+export circuit register(payout: UserAddress, box: Bytes<32>, bondSlots: Uint<16>): [] {
+  const id = me();
+  const n = disclose(bondSlots);
+  const isHouse = id == house && !houseRetired;
+  assert(!forming(), "nobody joins while a committee is being set up");
+  if (operators.member(id)) {
+    const was = operators.lookup(id);
+    assert(!was.active, "already registered");
+    assert(isHouse || blockTimeGte((was.leftTime + epochSecs) as Uint<64>), "an operator that left sits out one epoch length");
+  } else {
+    bonds.insertDefault(id);
+  }
+  if (lastEpoch.member(id)) {
+    missed.insert(seatKey(lastEpoch.lookup(id), lastSeat.lookup(id)), 0);
+  }
+  if (n > 0) {
+    receiveUnshielded(nativeToken(), slots(n));
+    bonds.lookup(id).increment(n);
+  }
+  assert(!bonds.lookup(id).lessThan(minBond), "the bond is below the minimum");
+  operators.insert(id, Operator { payout: disclose(payout), box: disclose(box), active: true, leftTime: 0 });
+  if (isHouse) {
+    houseActive = true;
+  } else {
+    joinPlaces(id);
+  }
+}
+
+export circuit topUp(operator: Bytes<32>, bondSlots: Uint<16>): [] {
+  const id = disclose(operator);
+  const n = disclose(bondSlots);
+  assert(operators.member(id), "not a registered operator");
+  assert(n > 0, "nothing to add");
+  receiveUnshielded(nativeToken(), slots(n));
+  bonds.lookup(id).increment(n);
+}
+
+circuit retireOperator(id: Bytes<32>, o: Operator, at: Uint<64>): [] {
+  operators.insert(id, Operator { ...o, active: false, leftTime: at });
+  if (placeOf.member(id)) {
+    leavePlaces(id);
+  } else {
+    houseActive = false;
+  }
+}
+
+// An operator leaves. A seat it holds is still its own to answer from until its committee is replaced.
+export circuit leave(now: Uint<64>): [] {
+  const at = timeNow(disclose(now));
+  const id = me();
+  assert(operators.member(id), "not a registered operator");
+  const o = operators.lookup(id);
+  assert(o.active, "already left");
+  assert(!forming(), "nobody leaves while a committee is being set up");
+  retireOperator(id, o, at);
+}
+
+// Anyone: an operator that isn't fit for a seat goes out of the list.
+export circuit standDown(operator: Bytes<32>, now: Uint<64>): [] {
+  const at = timeNow(disclose(now));
+  const id = disclose(operator);
+  assert(operators.member(id), "not a registered operator");
+  const o = operators.lookup(id);
+  assert(o.active, "already out");
+  assert(!forming(), "nobody is stood down while a committee is being set up");
+  assert(!fit(id), "that operator is fit to serve");
+  retireOperator(id, o, at);
+}
+
+// Bond back: what is above the minimum while active, the rest one epoch length after leaving, once
+// no committee it sat in can still be asked anything of it.
+export circuit withdraw(bondSlots: Uint<16>): [] {
+  const id = me();
+  assert(operators.member(id), "not a registered operator");
+  const o = operators.lookup(id);
+  const n = disclose(bondSlots);
+  assert(n > 0 && !bonds.lookup(id).lessThan(n), "not that much bond");
+  bonds.lookup(id).decrement(n);
+  if (o.active) {
+    assert(!bonds.lookup(id).lessThan(minBond), "an active operator keeps the minimum bond");
+  } else {
+    assert(blockTimeGte((o.leftTime + epochSecs) as Uint<64>), "the bond waits one epoch length after leaving");
+    if (lastEpoch.member(id)) {
+      const e = lastEpoch.lookup(id);
+      const c = committees.lookup(e);
+      assert(c.phase != Phase.forming, "the bond waits while its committee is being set up");
+      if (c.phase == Phase.serving) {
+        if (e == current) {
+          assert(blockTimeGte((c.since + 4 * epochSecs + 4 * answerSecs) as Uint<64>), "a serving seat keeps its bond until its committee is replaced or has overstayed");
+        } else {
+          assert(blockTimeGte((committees.lookup(current).since + 4 * answerSecs) as Uint<64>), "the bond waits until its committee's last requests can be settled");
+        }
+      }
+    }
+  }
+  sendUnshielded(nativeToken(), slots(n), toUser(o.payout));
+}
+
+// ------------------------------------------------------------------ setting up a committee
+
+circuit seat(e: Uint<64>, j: Uint<8>, id: Bytes<32>): [] {
+  assert(fit(id), "an operator whose turn it is isn't fit to serve: stand it down first");
+  members.insert(seatKey(e, j), id);
+  lastEpoch.insert(id, e);
+  lastSeat.insert(id, j);
+  openComplaints.insertDefault(seatKey(e, j));
+}
+
+// Anyone opens the next committee, once the serving one has had its epoch (or the last setup failed).
+// Independents take turns by place; the house has the last seat while there are fewer than five.
+export circuit openEpoch(now: Uint<64>): Uint<64> {
+  const at = timeNow(disclose(now));
+  assert(!forming(), "a committee is being set up");
+  assert(current == 0 || at >= committees.lookup(current).since + epochSecs, "the serving committee's epoch isn't over");
+  const k = count;
+  const withHouse = houseActive && !houseRetired && k < 5;
+  const n = (k >= 5 ? 5 : withHouse ? (k == 4 ? 5 : k == 3 ? 4 : k == 2 ? 3 : 1) : (k == 4 ? 4 : k == 3 ? 3 : 0)) as Uint<8>;
+  assert(n > 0, "too few operators for a committee");
+  const own = (n == 1 ? 0 : withHouse ? n - 1 : n) as Uint<8>;
+  const e = (opened + 1) as Uint<64>;
+  opened = e;
+  const start = cursor > k ? 0 : cursor;
+  for (const x of 0..5) {
+    if (x < own) {
+      const p = (start + x + 1) as Uint<32>;
+      seat(e, (x + 1) as Uint<8>, places.lookup((p > k ? p - k : p) as Uint<32>));
+    }
+  }
+  const end = (start + own) as Uint<32>;
+  cursor = (end > k ? end - k : end) as Uint<32>;
+  if (withHouse) {
+    seat(e, n, house);
+  }
+  const d = (at + dealSecs) as Uint<64>;
+  committees.insert(e, Committee {
+    n: n,
+    t: (n == 1 ? 1 : n == 3 ? 2 : 3) as Uint<8>,
+    m: (n == 1 ? 1 : n == 3 ? 3 : n == 4 ? 6 : 10) as Uint<8>,
+    houseSeat: withHouse,
+    phase: Phase.forming,
+    dealUntil: d,
+    complainUntil: (d + stepSecs) as Uint<64>,
+    settleUntil: (d + 2 * stepSecs) as Uint<64>,
+    sealBy: (d + 3 * stepSecs) as Uint<64>,
+    since: 0
+  });
+  sealCount.insertDefault(e);
+  return e;
+}
+
+// A seat commits to its part of every subkey it holds.
+export circuit deal(e: Uint<64>, j: Uint<8>): [] {
+  const ee = disclose(e);
+  const jj = disclose(j);
+  assertSeat(ee, jj);
+  const c = committees.lookup(ee);
+  assert(c.phase == Phase.forming && blockTimeLt(c.dealUntil), "the time for dealing is over");
+  assert(!dealt.member(seatKey(ee, jj)), "this seat has dealt");
+  const mine = held.lookup(tableKey(c.n, jj));
+  for (const x of 0..6) {
+    parts.insert(partKey(ee, mine[x], jj), disclose(partCommitOf(kernel.self(), ee, mine[x], jj, contribution(ee, mine[x]))));
+  }
+  dealt.insert(seatKey(ee, jj), true);
+}
+
+// Holder j: the part of subkey s that co-holder i sent it doesn't match i's commitment, or never came.
+export circuit complain(e: Uint<64>, s: Uint<8>, i: Uint<8>, j: Uint<8>): [] {
+  const ee = disclose(e);
+  const ss = disclose(s);
+  const ii = disclose(i);
+  const jj = disclose(j);
+  assertSeat(ee, jj);
+  const c = committees.lookup(ee);
+  assert(c.phase == Phase.forming && blockTimeGte(c.dealUntil) && blockTimeLt(c.complainUntil), "this isn't the time for complaints");
+  assert(ss < c.m && ii != jj && ii > 0, "nothing to complain about");
+  assert(holds(c.n, ss, ii) && holds(c.n, ss, jj), "only a subkey's holders complain about each other's parts");
+  assert(dealt.member(seatKey(ee, ii)), "that seat hasn't dealt");
+  const p = partKey(ee, ss, ii);
+  assert(!revealed.member(p), "that part is already on chain");
+  if (!complaints.member(p)) {
+    complaints.insert(p, true);
+    openComplaints.lookup(seatKey(ee, ii)).increment(1);
+  }
+}
+
+// The part a complaint is about, shown on chain. Anyone may post it: its commitment says it's right.
+export circuit revealPart(e: Uint<64>, s: Uint<8>, i: Uint<8>, r: Bytes<32>): [] {
+  const ee = disclose(e);
+  const ss = disclose(s);
+  const ii = disclose(i);
+  const rr = disclose(r);
+  const p = partKey(ee, ss, ii);
+  assert(complaints.member(p) && blockTimeLt(committees.lookup(ee).settleUntil), "that part isn't asked for");
+  assert(partCommitOf(kernel.self(), ee, ss, ii, rr) == parts.lookup(p), "that isn't the committed part");
+  complaints.remove(p);
+  openComplaints.lookup(seatKey(ee, ii)).decrement(1);
+  revealed.insert(p, rr);
+}
+
+// A holder seals subkey s, proving it comes from the committed parts of the seats that take part.
+export circuit seal(e: Uint<64>, s: Uint<8>): [] {
+  const ee = disclose(e);
+  const ss = disclose(s);
+  assert(committees.member(ee), "no such epoch");
+  const c = committees.lookup(ee);
+  assert(c.phase == Phase.forming && settledSetup(ee, c), "the setup isn't settled yet");
+  assert(ss < c.m, "no such subkey");
+  assert(!seals.member(subKey(ee, ss)), "that subkey is sealed");
+  const h = holders.lookup(tableKey(c.n, ss));
+  const p = partsOf(ee, ss);
+  const k = subkeyOf(kernel.self(), ee, ss, [partOrZero(ee, ss, h[0], p[0]), partOrZero(ee, ss, h[1], p[1]), partOrZero(ee, ss, h[2], p[2])]);
+  seals.insert(subKey(ee, ss), disclose(sealOf(k)));
+  sealCount.lookup(ee).increment(1);
+}
+
+// Each seat that takes no part loses bond and isn't fit for another seat until it has been stood
+// down and registered again. Returns how many do take part.
+circuit judge(e: Uint<64>, n: Uint<8>, punish: Boolean): Uint<8> {
+  for (const x of 0..5) {
+    const j = (x + 1) as Uint<8>;
+    if (punish && j <= n && !takesPart(e, j)) {
+      fine(members.lookup(seatKey(e, j)), setupPenalty);
+      missed.insert(seatKey(e, j), (allowedMisses + 1) as Uint<16>);
+    }
+  }
+  return partCount(e, n);
+}
+
+circuit partCount(e: Uint<64>, n: Uint<8>): Uint<8> {
+  return ((n >= 1 && takesPart(e, 1) ? 1 : 0) + (n >= 2 && takesPart(e, 2) ? 1 : 0) + (n >= 3 && takesPart(e, 3) ? 1 : 0)
+        + (n >= 4 && takesPart(e, 4) ? 1 : 0) + (n >= 5 && takesPart(e, 5) ? 1 : 0)) as Uint<8>;
+}
+
+// Anyone, once every subkey is sealed: the committee begins serving. The first with no house seat
+// retires the house.
+export circuit begin(e: Uint<64>, now: Uint<64>): [] {
+  const at = timeNow(disclose(now));
+  const ee = disclose(e);
+  assert(committees.member(ee), "no such epoch");
+  const c = committees.lookup(ee);
+  assert(c.phase == Phase.forming, "that committee isn't being set up");
+  assert(sealCount.lookup(ee).read() == c.m, "not every subkey is sealed");
+  assert(judge(ee, c.n, true) >= c.t, "too few seats take part");
+  committees.insert(ee, Committee { ...c, phase: Phase.serving, since: at });
+  current = ee;
+  if (!c.houseSeat) {
+    houseRetired = true;
+    houseActive = false;
+  }
+}
+
+// Anyone, once a setup has run out of time. The seats that took no part pay for it (unless nobody
+// took part: that is the network's trouble, not a seat's).
+export circuit fail(e: Uint<64>): [] {
+  const ee = disclose(e);
+  assert(committees.member(ee), "no such epoch");
+  const c = committees.lookup(ee);
+  assert(c.phase == Phase.forming && blockTimeGte(c.sealBy), "that setup hasn't run out of time");
+  const some = partCount(ee, c.n) > 0;
+  judge(ee, c.n, some);
+  committees.insert(ee, Committee { ...c, phase: Phase.failed });
+}
+
+// ------------------------------------------------------------------ requests
+
+circuit takeRequest(at: Uint<64>, requester: Bytes<32>, tag: Bytes<32>, refundTo: UserAddress): Bytes<32> {
+  assert(current > 0, "no committee is serving yet");
+  assert(at < committees.lookup(current).since + 4 * epochSecs, "the serving committee has overstayed: a new one is needed");
+  assert(open.lessThan(maxOpen), "too many requests are open");
+  const n = nextRequest;
+  nextRequest = (n + 1) as Uint<64>;
+  open.increment(1);
+  const id = requestIdOf(kernel.self(), n, requester, tag);
+  if (requestFee > 0) {
+    receiveUnshielded(nativeToken(), requestFee);
+  }
+  requests.insert(id, Request {
+    epoch: current, number: n, requester: requester, tag: tag, deadline: (at + answerSecs) as Uint<64>,
+    fee: requestFee, refundTo: refundTo, done: false, settled: false, voided: false, value: default<Bytes<32>>
+  });
+  return id;
+}
+
+export circuit request(tag: Bytes<32>, now: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  return takeRequest(timeNow(disclose(now)), disclose(requesterIdOf(requesterSecret())), disclose(tag), disclose(refundTo));
+}
+
+// The same from another contract, inside a transaction of its own. It calls no witness.
+export circuit requestFor(tag: Bytes<32>, now: Uint<64>, refundTo: UserAddress): Bytes<32> {
+  const who = kernel.caller();
+  assert(who.is_some && who.value.is_left, "requestFor is for a calling contract: a wallet uses request");
+  return takeRequest(timeNow(disclose(now)), contractRequesterOf(who.value.left), disclose(tag), disclose(refundTo));
+}
+
+export circuit valueFor(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(r.done, "that request has no value yet");
+  return r.value;
+}
+
+circuit provedOutput(e: Uint<64>, s: Uint<8>, id: Bytes<32>): Bytes<32> {
+  const k = subkey(e, s);
+  assert(disclose(sealOf(k) == seals.lookup(subKey(e, s))), "not that subkey");
+  return disclose(outputOf(k, id));
+}
+
+circuit markTimely(r: Request, j: Uint<8>): [] {
+  if (blockTimeLt(r.deadline)) {
+    timely.insert(seatKey(r.number, j), true);
+  }
+}
+
+// The house alone: its one subkey's output is the value, in one transaction (with no second hash, so
+// that the proof stays small).
+export circuit answerAlone(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(committees.lookup(r.epoch).n == 1, "that request has a larger committee: use answer");
+  assert(!r.done, "already answered");
+  assertSeat(r.epoch, 1);
+  const v = provedOutput(r.epoch, 0, rid);
+  requests.insert(rid, Request { ...r, done: true, value: v });
+  markTimely(r, 1);
+  return v;
+}
+
+// A seat answers with the outputs of all its subkeys. One already posted by another holder is
+// posted again unchanged: each is fixed by its seal.
+export circuit answer(id: Bytes<32>, j: Uint<8>): [] {
+  const rid = disclose(id);
+  const jj = disclose(j);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  const c = committees.lookup(r.epoch);
+  assert(c.n > 1, "the house alone uses answerAlone");
+  assertSeat(r.epoch, jj);
+  assert(takesPart(r.epoch, jj), "this seat takes no part in its committee");
+  const mine = held.lookup(tableKey(c.n, jj));
+  for (const x of 0..6) {
+    outputs.insert(subKey(r.number, mine[x]), provedOutput(r.epoch, mine[x], rid));
+  }
+  markTimely(r, jj);
+}
+
+circuit outputAt(number: Uint<64>, s: Uint<8>, m: Uint<8>): Bytes<32> {
+  if (s < m) {
+    assert(outputs.member(subKey(number, s)), "not every output is in yet");
+    return outputs.lookup(subKey(number, s));
+  } else {
+    return default<Bytes<32>>;
+  }
+}
+
+// Anyone, once every subkey's output is in.
+export circuit finalise(id: Bytes<32>): Bytes<32> {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(!r.done, "already finalised");
+  const m = committees.lookup(r.epoch).m;
+  const v = valueOf(rid, [outputAt(r.number, 0, m), outputAt(r.number, 1, m), outputAt(r.number, 2, m), outputAt(r.number, 3, m), outputAt(r.number, 4, m),
+                          outputAt(r.number, 5, m), outputAt(r.number, 6, m), outputAt(r.number, 7, m), outputAt(r.number, 8, m), outputAt(r.number, 9, m)]);
+  requests.insert(rid, Request { ...r, done: true, value: v });
+  return v;
+}
+
+circuit onTime(number: Uint<64>, j: Uint<8>): Boolean {
+  return timely.member(seatKey(number, j));
+}
+
+// Anyone, after the deadline: the fee to the seats that answered in time, or, if fewer than t did,
+// back to the requester. A seat that didn't answer has a miss, and loses bond if the request is void.
+export circuit settle(id: Bytes<32>): [] {
+  const rid = disclose(id);
+  assert(requests.member(rid), "unknown request");
+  const r = requests.lookup(rid);
+  assert(!r.settled, "already settled");
+  assert(blockTimeGte(r.deadline), "its deadline has not passed");
+  const c = committees.lookup(r.epoch);
+  const good = ((onTime(r.number, 1) ? 1 : 0) + (onTime(r.number, 2) ? 1 : 0) + (onTime(r.number, 3) ? 1 : 0)
+              + (onTime(r.number, 4) ? 1 : 0) + (onTime(r.number, 5) ? 1 : 0)) as Uint<8>;
+  const answered = good >= c.t;
+  const each = answered ? disclose(quotient(r.fee, good)) : 0;
+  if (answered) {
+    const left = ((r.fee as Field) - (each as Field) * (good as Field)) as Uint<128>;
+    assert(left < good, "that isn't the fee shared equally");
+    dust = (dust + left) as Uint<128>;
+  }
+  for (const x of 0..5) {
+    const j = (x + 1) as Uint<8>;
+    if (j <= c.n) {
+      const op = members.lookup(seatKey(r.epoch, j));
+      if (onTime(r.number, j)) {
+        if (answered) {
+          const had = earned.member(op) ? earned.lookup(op) : 0;
+          earned.insert(op, (had + each) as Uint<128>);
+        }
+      } else {
+        const m = missedBy(r.epoch, j);
+        if (m < 60000) {
+          missed.insert(seatKey(r.epoch, j), (m + 1) as Uint<16>);
+        }
+        if (!answered) {
+          fine(op, missPenalty);
+        }
+      }
+    }
+  }
+  if (!answered && r.fee > 0) {
+    sendUnshielded(nativeToken(), r.fee, toUser(r.refundTo));
+  }
+  open.decrement(1);
+  requests.insert(rid, Request { ...r, settled: true, voided: !answered, fee: 0 });
+}
+
+export circuit claim(): [] {
+  const id = me();
+  assert(earned.member(id) && earned.lookup(id) > 0, "nothing to claim");
+  const amount = earned.lookup(id);
+  earned.insert(id, 0);
+  sendUnshielded(nativeToken(), amount, toUser(operators.lookup(id).payout));
+}

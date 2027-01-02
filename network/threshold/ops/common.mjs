@@ -13,11 +13,14 @@ import { ContractState } from '@midnight-ntwrk/midnight-js-protocol/v9';
 // network/node_modules' runtime: the one the compiled contract uses too.
 import { StateValue, ecMulGenerator } from '@midnight-ntwrk/compact-runtime';
 import { inGroup } from './group-view.mjs';
+import { hashWitnesses } from './hash-witnesses.mjs';
 
 export const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..');
-/** The compiled contract with its keys: what `check/run-net.sh` leaves in check/out-net. */
-export const BUILD = process.env.NIGHTCAST_TNET_BUILD ?? join(ROOT, 'check', 'out-net');
+/** Which contract these scripts work on: the curve-based threshold network, or (NIGHTCAST_TNET_KIND=hash, set by hash-env.mjs) the hash network. */
+export const HASH = process.env.NIGHTCAST_TNET_KIND === 'hash';
+/** The compiled contract with its keys: what `check/run-net.sh` leaves in check/out-net (the hash network: run-hash-net.sh, check/out-hash-net). */
+export const BUILD = process.env.NIGHTCAST_TNET_BUILD ?? join(ROOT, 'check', HASH ? 'out-hash-net' : 'out-net');
 export const hex = (b) => Buffer.from(b).toString('hex');
 export const fromHex = (h) => Uint8Array.from(Buffer.from(String(h).replace(/^0x/, ''), 'hex'));
 export const say = (m) => process.stdout.write(`${new Date().toISOString().slice(11, 19)} ${m}\n`);
@@ -34,7 +37,7 @@ import { throughHiccups } from './hiccups.mjs';
 export const jsonText = (v) => JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x instanceof Uint8Array ? hex(x) : x), 2) + '\n';
 
 // ------------------------------------------------------------------ the contract
-if (!existsSync(join(BUILD, 'contract', 'index.js'))) throw new Error(`no compiled contract in ${BUILD}: run network/threshold/check/run-net.sh first`);
+if (!existsSync(join(BUILD, 'contract', 'index.js'))) throw new Error(`no compiled contract in ${BUILD}: run network/threshold/check/${HASH ? 'run-hash-net.sh' : 'run-net.sh'} first`);
 export const T = await import(pathToFileURL(join(BUILD, 'contract', 'index.js')).href);
 
 /** The order of Jubjub's prime subgroup: operator secrets, shares and polynomials live below it. */
@@ -71,7 +74,7 @@ export const witnesses = {
   quotient: ({ privateState }, total, k) => [privateState, total / k],
   bucketOf: ({ privateState }, deadline) => [privateState, deadline / need(privateState.answerSecs, 'answering time')],
 };
-export const compiled = () => CompiledContract.withCompiledFileAssets(CompiledContract.withWitnesses(CompiledContract.make('threshold-net', T.Contract), witnesses), BUILD);
+export const compiled = () => CompiledContract.withCompiledFileAssets(CompiledContract.withWitnesses(CompiledContract.make(HASH ? 'hash-net' : 'threshold-net', T.Contract), HASH ? hashWitnesses : witnesses), BUILD);
 /** The circuits that were compiled with keys, by name. */
 export const circuitsBuilt = () => readdirSync(join(BUILD, 'keys')).filter((f) => f.endsWith('.verifier')).map((f) => f.slice(0, -'.verifier'.length)).sort();
 export const verifierKey = (circuit) => readFileSync(join(BUILD, 'keys', `${circuit}.verifier`));
