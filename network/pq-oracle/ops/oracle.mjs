@@ -86,7 +86,12 @@ await withChain({ network: values.network, proofServerPort: Number(values['proof
       ledgerParameters: s.ledgerParameters,
       config: providers.config,
       initialPrivateState: { oracleSecret: sk },
-    }, providers.walletProvider.getEncryptionPublicKey());
+    }, providers.walletProvider.getEncryptionPublicKey(), {
+      // As callTx does: the block the call is built at reaches the circuit's block context.
+      publicDataProvider: providers.publicDataProvider,
+      blockHash: (await providers.publicDataProvider.queryBlock())?.hash,
+      moduleProvider: providers.contractModuleProvider,
+    });
     const proven = await providers.proofProvider.proveTx(built.private.unprovenTx);
     return { id: hint.id, request, oracleTerm: pl.oracleTerm, built, proven };
   } }) : undefined;
